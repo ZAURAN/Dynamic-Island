@@ -340,6 +340,7 @@ public sealed class ShelfFeature(FeatureContext ctx) : IIslandFeature
     public void ApplyDemo(string scenario)
     {
         if (scenario is not ("shelf" or "shelf-drop")) return;
+        ViewModel.Items.Clear();
         foreach (var p in new[]
         {
             @"C:\Users\demo\Документы\Отчёт за квартал.pdf",

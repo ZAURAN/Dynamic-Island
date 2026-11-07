@@ -72,8 +72,12 @@ public sealed class MediaFeature : IIslandFeature
         Peak = _audio.ReadPeak;
     }
 
+    readonly List<DispatcherTimer> _demoTimers = [];   // demo only: repeating fake track peeks, stopped with the feature
+
     public void Stop()
     {
+        foreach (var t in _demoTimers) t.Stop();
+        _demoTimers.Clear();
         if (_media != null)
         {
             _media.Changed -= OnMediaChanged;
@@ -204,6 +208,7 @@ public sealed class MediaFeature : IIslandFeature
         var t = new DispatcherTimer(DispatcherPriority.Normal, _ctx.Ui) { Interval = interval };
         t.Tick += (_, _) => action();
         t.Start();
+        _demoTimers.Add(t);
     }
 
     /// <summary>Fake player for <c>--demo media*</c>: generated artworks, working buttons and seek.</summary>

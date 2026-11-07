@@ -79,8 +79,11 @@ public sealed class VolumeFeature(FeatureContext ctx) : IIslandFeature
         _audio.Start();
     }
 
+    DispatcherTimer? _demoTimer;   // demo only
+
     public void Stop()
     {
+        _demoTimer?.Stop();
         if (_audio != null)
         {
             _audio.VolumeChanged -= OnVolumeChanged;
@@ -132,8 +135,9 @@ public sealed class VolumeFeature(FeatureContext ctx) : IIslandFeature
             OnVolumeChanged(level, muted);
         }
         Push();
-        var t = new DispatcherTimer(DispatcherPriority.Normal, ctx.Ui) { Interval = TimeSpan.FromMilliseconds(250) };
-        t.Tick += (_, _) => Push();
-        t.Start();
+        _demoTimer?.Stop();
+        _demoTimer = new DispatcherTimer(DispatcherPriority.Normal, ctx.Ui) { Interval = TimeSpan.FromMilliseconds(250) };
+        _demoTimer.Tick += (_, _) => Push();
+        _demoTimer.Start();
     }
 }

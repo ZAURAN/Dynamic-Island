@@ -50,7 +50,12 @@ public class SegmentedControl : UserControl
         };
         root.SetBinding(Border.BackgroundProperty, new System.Windows.Data.Binding(nameof(Background)) { Source = this });
         Content = root;
-        SizeChanged += (_, _) => Layout(snap: true);
+        SizeChanged += (_, e) =>
+        {
+            // UserControl paints its own Background as a square: round it off with the same radius as the track.
+            Clip = new RectangleGeometry(new Rect(0, 0, e.NewSize.Width, e.NewSize.Height), 9, 9);
+            Layout(snap: true);
+        };
     }
 
     public IReadOnlyList<string> Items

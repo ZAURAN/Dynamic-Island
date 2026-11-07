@@ -52,6 +52,8 @@ sealed class OnboardingFeature : IIslandFeature
 
     public FrameworkElement? CreateExpandedPage()
     {
+        // One card, shown again after every collapse: the previous panel (fading out, or gone but still its logical parent) lets go of it.
+        if (_page.Parent is Panel old) old.Children.Remove(_page);
         Render();
         return _page;
     }
@@ -67,6 +69,7 @@ sealed class OnboardingFeature : IIslandFeature
     public void Stop()
     {
         _active = false;
+        if (_agents != null) _agents.Changed -= OnAgentsChanged;
         _ctx.Hub.DismissPeek(PeekKey);
     }
 

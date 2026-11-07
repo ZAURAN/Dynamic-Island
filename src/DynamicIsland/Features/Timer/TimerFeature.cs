@@ -108,11 +108,12 @@ public sealed class TimerFeature : IIslandFeature
                 {
                     _finishedAt = _lastRing = now;
                     SafeRing();
+                    Alert();
                     _ctx.Hub.RequestPeek(new PeekRequest(ActivityKind.Timer, PeekKey, GiveUpAfter, true,
                                                          Priorities.TimerFinished, _model.Duration));
                 }
                 else if (now - _finishedAt >= GiveUpAfter) { ResetTimer(); return; }
-                else if (now - _lastRing >= RingEvery) { _lastRing = now; SafeRing(); }
+                else if (now - _lastRing >= RingEvery) { _lastRing = now; SafeRing(); Alert(); }
             }
 
             bool paused = !_model.IsRunning && !_model.IsFinished && _model.Remaining > TimeSpan.Zero;
@@ -126,6 +127,9 @@ public sealed class TimerFeature : IIslandFeature
         }
         catch (Exception ex) { Log.Error(ex, "timer refresh"); }
     }
+
+    // The figure itself shakes and glows orange (spec «Движение»: «фигура трижды вздрагивает»).
+    void Alert() => _ctx.Island?.Alert(((SolidColorBrush)ExtrasUi.Res("OrangeBrush")).Color);
 
     void SafeRing()
     {
@@ -164,18 +168,7 @@ public sealed class TimerFeature : IIslandFeature
         var content = ExtrasUi.HudPeek(new HudPayload("", "OrangeBrush", "Время вышло", $"Таймер · {length}"));
         grid.Children.Add(content);
 
-        // three shakes + an orange pulse around the badge; the island's own shape stays put (window is not ours)
-        var scale = new ScaleTransform(1, 1);
-        grid.RenderTransform = scale;
-        grid.RenderTransformOrigin = new Point(0.5, 0.5);
-        var shake = new DoubleAnimation(1, 1.04, TimeSpan.FromMilliseconds(140))
-        {
-            AutoReverse = true, RepeatBehavior = new RepeatBehavior(3), BeginTime = TimeSpan.FromMilliseconds(350),
-            EasingFunction = new SineEase(),
-        };
-        scale.BeginAnimation(ScaleTransform.ScaleXProperty, shake);
-        scale.BeginAnimation(ScaleTransform.ScaleYProperty, shake);
-
+        // the badge pulses orange; the shake belongs to the island figure (IslandWindow.Alert)
         var glow = new DropShadowEffect { Color = ((SolidColorBrush)ExtrasUi.Res("OrangeBrush")).Color, BlurRadius = 20, ShadowDepth = 0, Opacity = 0.9 };
         ((Grid)content).Children[0].Effect = glow;
         glow.BeginAnimation(DropShadowEffect.OpacityProperty, new DoubleAnimation(0.25, 0.95, TimeSpan.FromMilliseconds(500))
@@ -255,6 +248,7 @@ public sealed class TimerFeature : IIslandFeature
 
     public void ApplyDemo(string scenario)
     {
+        if (scenario.StartsWith("timer")) _skew = TimeSpan.Zero;   // a second pass (tour) must start from the real clock
         switch (scenario)
         {
             case "timer":

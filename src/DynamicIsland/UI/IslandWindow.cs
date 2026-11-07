@@ -52,6 +52,9 @@ public sealed partial class IslandWindow : Window
     readonly ScaleTransform _bubbleTransform = new(0, 0, 18, 18);
     readonly StackPanel _dots = new() { Orientation = Orientation.Horizontal, Visibility = Visibility.Collapsed };
     readonly Ellipse _micDot, _camDot;
+    readonly ScaleTransform _alertScale = new(1, 1, CenterX, 0);
+    readonly DropShadowEffect _alertFx = new() { BlurRadius = 26, ShadowDepth = 0, Opacity = 0 };
+    bool _alerting;
     readonly DropShadowEffect _shadowFx = new() { BlurRadius = 24, ShadowDepth = 8, Direction = 270, Opacity = 0, Color = Colors.Black };
 
     IntPtr _hwnd;
@@ -101,6 +104,7 @@ public sealed partial class IslandWindow : Window
         TextOptions.SetTextRenderingMode(_root, TextRenderingMode.Grayscale);   // layered windows can't do ClearType
         RenderOptions.SetEdgeMode(_shape, EdgeMode.Unspecified);                  // antialiased outline
 
+        _root.RenderTransform = _alertScale;
         _content.Width = Width;
         _content.Height = Height;
         _root.Children.Add(_shape);
@@ -225,6 +229,31 @@ public sealed partial class IslandWindow : Window
     /// </summary>
     public void RequestLayout() => Recompute();
 
+    /// <summary>
+    /// «Вздрагивание»: the whole figure (shape and content) swells 1→1.04→1 three times and glows in <paramref name="glow"/>
+    /// (timer finished). Re-calling restarts it from the current value, no jump.
+    /// </summary>
+    public void Alert(Color glow)
+    {
+        var begin = TimeSpan.FromMilliseconds(300);              // the shape is still growing to the peek: start as it arrives
+        var shake = new DoubleAnimation(1, 1.04, TimeSpan.FromMilliseconds(140))
+        {
+            AutoReverse = true, RepeatBehavior = new RepeatBehavior(3), BeginTime = begin, EasingFunction = new SineEase(),
+        };
+        _alertScale.BeginAnimation(ScaleTransform.ScaleXProperty, shake);
+        _alertScale.BeginAnimation(ScaleTransform.ScaleYProperty, shake);
+
+        _alertFx.Color = glow;
+        _alerting = true;
+        var pulse = new DoubleAnimation(0, 0.9, TimeSpan.FromMilliseconds(420))
+        {
+            AutoReverse = true, RepeatBehavior = new RepeatBehavior(2), BeginTime = begin, EasingFunction = new SineEase(),
+        };
+        pulse.Completed += (_, _) => { _alerting = false; _alertFx.BeginAnimation(DropShadowEffect.OpacityProperty, null); _alertFx.Opacity = 0; ApplyShape(); };
+        _alertFx.BeginAnimation(DropShadowEffect.OpacityProperty, pulse);
+        ApplyShape();
+    }
+
     /// <summary>First-run entrance: grows from a 0×0 point with a pronounced bounce (damping 0.6).</summary>
     public void PlayIntro()
     {
@@ -327,7 +356,7 @@ public sealed partial class IslandWindow : Window
     Rect HoverZone()
     {
         double w = Math.Max(0, _w.Value), h = Math.Max(0, _h.Value);
-        double s = IslandShapeGeometry.ShoulderFor(new IslandSize(w, h, _r.Value), IslandLayout.ShoulderRadius);
+        double s = IslandShapeGeometry.ShoulderX(new IslandSize(w, h, _r.Value), IslandLayout.ShoulderRadius);
         // The sliver and the invisible «hidden» idle keep a pill-wide strip along the edge.
         if (_visual is { Mode: IslandMode.Hidden or IslandMode.Idle } && h < 10)
             return new Rect(CenterX - IslandLayout.IdlePill.Width / 2, 0, IslandLayout.IdlePill.Width, 10);
@@ -363,6 +392,8 @@ public sealed partial class IslandWindow : Window
             page = pages.Any(p => p.Kind == want) ? want
                  : pages.FirstOrDefault(p => p.Kind == _hub.Primary)?.Kind ?? pages[0].Kind;
         }
+        // The welcome card stands alone: no tab strip (six tabs overflow the 560 DIP panel, and it is not a place to browse from).
+        if (page == ActivityKind.Onboarding) pages = pages.Where(p => p.Kind == page).ToList();
         var input = new PresenterInput(
             _hub.Primary, _hub.Secondary, _hub.Peeks.Current,
             Hovering: _dwell.IsHovering && pages.Count > 0,
@@ -469,7 +500,8 @@ public sealed partial class IslandWindow : Window
         _content.Clip = geometry;
 
         double shadow = _shadow.Value;
-        if (shadow > 0.01) { _shape.Effect ??= _shadowFx; _shadowFx.Opacity = 0.35 * Math.Min(shadow, 1); }
+        if (_alerting) _shape.Effect = _alertFx;
+        else if (shadow > 0.01) { _shape.Effect ??= _shadowFx; _shadowFx.Opacity = 0.35 * Math.Min(shadow, 1); }
         else _shape.Effect = null;
 
         if (_current is { TracksWidth: true } c)

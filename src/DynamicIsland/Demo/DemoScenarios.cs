@@ -24,7 +24,15 @@ public static class DemoScenarios
 
     /// <summary>Shell scenarios: placeholder features only (shape, springs, transitions, hover).</summary>
     static readonly HashSet<string> Shell =
-        ["idle", "sliver", "hidden-idle", "bubble", "shape-compact", "shape-peek", "shape-expanded", "shape-tour", "crash"];
+        ["hidden-idle", "shape-compact", "shape-peek", "shape-expanded", "shape-tour", "crash"];
+
+    /// <summary>What <c>tour</c> shows, in order, 3 s each: every scenario of <see cref="All"/> but the tour itself.</summary>
+    public static IReadOnlyList<string> TourSteps => All.Where(s => s != "tour").ToList();
+
+    public static readonly TimeSpan TourStep = TimeSpan.FromSeconds(3);
+
+    /// <summary>The features a scenario is fed to. «bubble» = music plus an agent: the second one becomes the round bubble.</summary>
+    public static IReadOnlyList<string> ScenariosFor(string scenario) => scenario == "bubble" ? ["media", "agents-compact"] : [scenario];
 
     public static bool IsShellScenario(string scenario) => Shell.Contains(scenario);
 
@@ -63,12 +71,57 @@ public static class DemoScenarios
     public static void Run(string scenario, FeatureContext ctx, IReadOnlyList<IIslandFeature> features)
     {
         Log.Info("demo scenario " + scenario);
+        if (scenario == "tour") { StartTour(ctx, features); return; }
+        Feed(scenario, features);
+        if (IsShellScenario(scenario)) RunShell(scenario, ctx);
+    }
+
+    static void Feed(string scenario, IReadOnlyList<IIslandFeature> features)
+    {
+        foreach (var s in ScenariosFor(scenario))
+            foreach (var f in features)
+            {
+                try { f.ApplyDemo(s); }
+                catch (Exception ex) { Log.Error(ex, $"ApplyDemo({s}) of {f.Kind}"); }
+            }
+    }
+
+    /// <summary>Back to a blank island between tour steps: every feature stops (drops its peeks, presence, timers), sessions go.</summary>
+    public static void ResetForTour(FeatureContext ctx, IReadOnlyList<IIslandFeature> features)
+    {
+        ctx.Island?.SetPinned(false);
+        ctx.Island?.Collapse();
         foreach (var f in features)
         {
-            try { f.ApplyDemo(scenario); }
-            catch (Exception ex) { Log.Error(ex, $"ApplyDemo({scenario}) of {f.Kind}"); }
+            try { f.Stop(); }
+            catch (Exception ex) { Log.Error(ex, $"tour reset: Stop of {f.Kind}"); }
         }
-        if (IsShellScenario(scenario)) RunShell(scenario, ctx);
+        // a peek of the previous step (the «done» one lives 4 s, longer than a step) must not leak into this one
+        for (int i = 0; i < 16 && ctx.Hub.Peeks.Current is { } peek; i++) ctx.Hub.DismissPeek(peek.CoalesceKey);
+        ctx.Services.TryGet<Core.Agents.AgentHub>()?.Sweep(DateTimeOffset.Now.AddDays(1));
+        foreach (var kind in Enum.GetValues<ActivityKind>()) ctx.Hub.SetPresence(kind, 0);
+        ctx.Island?.SetPrivacyDots(false, false);
+    }
+
+    /// <summary>One tour step: reset, then the scenario (the sliver step flips the idle style in the in-memory settings).</summary>
+    public static void TourTo(string scenario, FeatureContext ctx, IReadOnlyList<IIslandFeature> features)
+    {
+        ResetForTour(ctx, features);
+        ctx.Settings().IdleStyle = scenario == "sliver" ? IdleStyle.Sliver : IdleStyle.Pill;   // in memory only, never saved
+        ctx.Island?.RequestLayout();
+        Log.Info("tour step " + scenario);
+        Feed(scenario, features);
+    }
+
+    static void StartTour(FeatureContext ctx, IReadOnlyList<IIslandFeature> features)
+    {
+        var steps = TourSteps;
+        int i = 0;
+        void Next() => TourTo(steps[i++ % steps.Count], ctx, features);
+        Next();
+        var timer = new DispatcherTimer { Interval = TourStep };
+        timer.Tick += (_, _) => Next();
+        timer.Start();
     }
 
     static PeekRequest DonePeek(TimeSpan duration, bool sticky = false) =>

@@ -29,9 +29,9 @@ public class IslandShapeGeometryTests
     }
 
     [Fact]
-    public void Sliver_shoulders_shrink_to_fit_and_hidden_is_empty()
+    public void Sliver_keeps_8_dip_shoulders_and_hidden_is_empty()
     {
-        Near(new Rect(380 - 60 - 2.5, 0, 125, 5), Bounds(IslandLayout.IdleSliver));
+        Near(new Rect(380 - 60 - 8, 0, 136, 5), Bounds(IslandLayout.IdleSliver));
         Assert.True(IslandShapeGeometry.Build(IslandLayout.HiddenSize, 380, 8).IsEmpty());
     }
 

@@ -342,7 +342,7 @@ public sealed class AgentsFeature : IIslandFeature
             _empty.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
             _scroll.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
             bool connected = _f._ctx.Settings().ClaudeConnected;
-            _emptyHint.Text = connected ? "Запустите Claude Code — сессии появятся здесь" : "Подключите Claude Code в настройках острова";
+            _emptyHint.Text = connected ? "Запустите Claude Code или Codex — сессии появятся здесь" : "Codex виден сам, Claude Code подключается в настройках";
             _emptyButton.Visibility = connected ? Visibility.Collapsed : Visibility.Visible;
 
             var order = new List<SessionRow>();

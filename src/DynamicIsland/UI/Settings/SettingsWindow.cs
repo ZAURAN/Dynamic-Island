@@ -89,6 +89,7 @@ public sealed class SettingsWindow : Window
         _p = SettingsPalette.For(_light);
         Background = Brush(_p.Window);
         Foreground = Brush(_p.Text);
+        _scroll.Resources[typeof(ScrollBar)] = SlimScrollBar.Style(_p.TextSecondary);
         double offset = _scroll.VerticalOffset;
         var s = _ctx.Settings();
         var root = new StackPanel { Margin = new Thickness(20, 16, 20, 24) };

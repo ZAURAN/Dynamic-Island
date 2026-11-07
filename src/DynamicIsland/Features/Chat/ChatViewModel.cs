@@ -11,7 +11,7 @@ namespace DynamicIsland.Features.Chat;
 /// </summary>
 sealed class ChatViewModel
 {
-    public const double EmptyPageHeight = 108, FullPageHeight = 320;
+    public const double EmptyPageHeight = 128, FullPageHeight = 320;
 
     readonly ChatRunner _runner;
     readonly Dispatcher _ui;

@@ -47,8 +47,6 @@ sealed class ChatPage : Grid
         // header
         var header = new Grid { Height = 30 };
         _providers.SelectionChanged += i => _vm.SelectProvider((ChatProvider)i);
-        // ponytail: SegmentedControl (UI/Controls) also paints its Background square behind the rounded track; clip until it's fixed there.
-        _providers.Clip = new RectangleGeometry(new Rect(0, 0, 200, 30), 9, 9);
         header.Children.Add(_providers);
         _newChat = Pill("", "Новый чат", _vm.NewChat);
         _newChat.HorizontalAlignment = HorizontalAlignment.Right;
