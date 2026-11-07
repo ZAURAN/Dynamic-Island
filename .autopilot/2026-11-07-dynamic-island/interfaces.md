@@ -501,3 +501,8 @@ PrivacyService  : event Action<bool micInUse, bool camInUse, string? appName>? C
 - `App.GuardStartup(Action, Func<SingleInstance?>, Action<int>)`: сбой старта → `Log.Error`, мьютекс освобождён, `Shutdown(1)`.
 - `uninstall.ps1`: до любого действия проверяет, что `-Destination` содержит `DynamicIsland.exe`, а `-DataDir` — `settings.json` острова; иначе «не папка программы» и код 1.
 - `ShelfStore.IsGone(string)`; `PruneMissing` не проверяет UNC и сетевые диски, удаляет пункт, только если папка есть, а файла нет. Проверки и открытие — вне потока интерфейса. Значок «папка/файл» — по расширению.
+
+### F2 — по слепой приёмке
+
+- `UI.PrivacyDotsLayout`: `Reserve(mic, cam, mode)` (10 на точку + 6), `Widen`, `Content`, `Dots`, `Box`. Остров с точками шире на `2 × Reserve` в Compact/Peek/Expanded; в Idle/Hidden не расширяется. `IslandWindow.Visual.Size` включает расширение.
+- `OnboardingFeature.PeekLifetime` = 8 s; карточка приветствия уступает любой `Primary`-активности и не всплывает, если активность уже есть. Предложение подключить — во вкладке развёрнутого вида и в настройках. В демо карточка остаётся `Sticky`.
