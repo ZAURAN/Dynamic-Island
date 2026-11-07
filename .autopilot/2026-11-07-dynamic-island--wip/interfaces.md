@@ -493,3 +493,11 @@ PrivacyService  : event Action<bool micInUse, bool camInUse, string? appName>? C
 - `DemoScenarios.TourSteps / TourStep / ScenariosFor / TourTo / ResetForTour`; `--demo tour` — 18 шагов по 3 s.
 - `IslandWindow.Alert(Color)` — вздрагивание и свечение самой формы (таймер). `IslandShapeGeometry.ShoulderX`; плечи полоски 8 DIP. `SlimScrollBar.Style(Color)` — тонкая полоса прокрутки в цвет темы.
 - Замер: `--demo idle` 60 s ≈ 0.3 % одного ядра, 116 МБ; `--demo media` ≈ 1.6 % ядра, эквалайзер 21 кадр/с, 122 МБ.
+
+### F1 — исправления по общему ревью
+
+- `AgentHooks.Command(int port, string token, string provider, int maxSec, bool dropReply = false)`. Быстрые хуки Claude: `curl.exe -s -o NUL --connect-timeout 1 -m 2 --data-binary "@-" http://127.0.0.1:<port>/di-hook/claude/<token> ; exit 0` — ответ сервера до Claude не доходит. PermissionRequest и Codex отдают тело, как прежде. Старые хуки обновляются переподключением.
+- `AgentHub`: второй PermissionRequest той же сессии ждёт в очереди и становится `Pending` после ответа на первый (новый `PermissionRaised`, новая задержка 0.4 s). Кнопки запоминают `RequestId` при создании. Конец сессии отправляет всю очередь в терминал.
+- `App.GuardStartup(Action, Func<SingleInstance?>, Action<int>)`: сбой старта → `Log.Error`, мьютекс освобождён, `Shutdown(1)`.
+- `uninstall.ps1`: до любого действия проверяет, что `-Destination` содержит `DynamicIsland.exe`, а `-DataDir` — `settings.json` острова; иначе «не папка программы» и код 1.
+- `ShelfStore.IsGone(string)`; `PruneMissing` не проверяет UNC и сетевые диски, удаляет пункт, только если папка есть, а файла нет. Проверки и открытие — вне потока интерфейса. Значок «папка/файл» — по расширению.
