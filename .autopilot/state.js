@@ -13,7 +13,7 @@ window.STATE =
   "skillDir": "C:/Users/ganba/.claude/skills/autopilot",
   "baseCommit": "3382c80",
   "startedAt": "2026-11-07T20:29:56+02:00",
-  "updatedAt": "2026-11-08T00:00:42+02:00",
+  "updatedAt": "2026-11-08T00:40:10+02:00",
   "finishedAt": null,
   "stages": [
     {
@@ -49,12 +49,14 @@ window.STATE =
     },
     {
       "id": "build",
-      "status": "active",
-      "startedAt": "2026-11-07T20:48:47+02:00"
+      "status": "done",
+      "startedAt": "2026-11-07T20:48:47+02:00",
+      "finishedAt": "2026-11-08T00:40:10+02:00"
     },
     {
       "id": "review",
-      "status": "pending"
+      "status": "active",
+      "startedAt": "2026-11-08T00:40:10+02:00"
     },
     {
       "id": "final",
@@ -63,8 +65,8 @@ window.STATE =
   ],
   "requirements": {
     "total": 18,
-    "done": 13,
-    "inTicket": 5,
+    "done": 18,
+    "inTicket": 0,
     "inSpec": 0,
     "placeholder": 0,
     "deferred": 0,
@@ -391,14 +393,20 @@ window.STATE =
       ],
       "review": "нет",
       "model": "обычная",
-      "status": "in-progress",
+      "status": "done",
       "retries": 0,
       "repairs": 0,
-      "startedAt": "2026-11-08T00:00:42+02:00"
+      "startedAt": "2026-11-08T00:00:42+02:00",
+      "finishedAt": "2026-11-08T00:39:51+02:00",
+      "tests": {
+        "passed": 367,
+        "failed": 0
+      },
+      "commit": "23483c6"
     }
   ],
   "tests": {
-    "passed": 356,
+    "passed": 367,
     "failed": 0
   },
   "debt": {
@@ -459,7 +467,9 @@ window.STATE =
     "Shell (таск 07) — вживую не проверены трей, «Перезапустить», второй экземпляр, анимация первого запуска, смена темы по UserPreferenceChanged",
     "UI/Settings — полоса прокрутки светлая в тёмной теме",
     "UI/Settings — подсказка /hooks показывается, пока Codex подключён и окно открыто, а не один раз",
-    "Shell — выбор горячей клавиши проверен на подставной регистрации; реальный конфликт 1409 не воспроизводился"
+    "Shell — выбор горячей клавиши проверен на подставной регистрации; реальный конфликт 1409 не воспроизводился",
+    "uninstall.ps1:59 / install.ps1:67 — Remove-Item -Recurse -Force по -Destination без проверки, что это папка программы: неверный -Destination сотрёт чужую папку",
+    "Shell — вживую не проверены настоящая установка в Programs, «Пуск», Run, UAC/SmartScreen, запуск после перезагрузки; тур смотрели только по логу"
   ],
   "blind": null,
   "beats": [
@@ -514,9 +524,12 @@ window.STATE =
     "2026-11-07T23:49:41+02:00",
     "2026-11-08T00:00:10+02:00",
     "2026-11-08T00:00:12+02:00",
-    "2026-11-08T00:00:42+02:00"
+    "2026-11-08T00:00:42+02:00",
+    "2026-11-08T00:39:51+02:00",
+    "2026-11-08T00:39:52+02:00",
+    "2026-11-08T00:40:10+02:00"
   ],
-  "rev": 54,
+  "rev": 57,
   "waiting": null,
   "waits": [],
   "log": [
@@ -902,6 +915,30 @@ window.STATE =
         "08"
       ],
       "act": "start"
+    },
+    {
+      "t": "2026-11-08T00:39:51+02:00",
+      "k": "ticket",
+      "ids": [
+        "08"
+      ],
+      "act": "done",
+      "tests": {
+        "passed": 367,
+        "failed": 0
+      }
+    },
+    {
+      "t": "2026-11-08T00:39:52+02:00",
+      "k": "add",
+      "key": "concerns",
+      "n": 2
+    },
+    {
+      "t": "2026-11-08T00:40:10+02:00",
+      "k": "stage",
+      "id": "review",
+      "act": "start"
     }
   ],
   "reqList": [
@@ -918,7 +955,7 @@ window.STATE =
     {
       "id": "R03",
       "text": "«живой»",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "R04",
@@ -958,12 +995,12 @@ window.STATE =
     {
       "id": "R11",
       "text": "«главное чтобыло в стиле эпл»",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "R12",
       "text": "«Оно будет работать на винде»",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "R13",
@@ -983,12 +1020,12 @@ window.STATE =
     {
       "id": "R16i",
       "text": "(подразумевается) работает постоянно в фоне — значит лёгкий по памяти и процессору",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "R17i",
       "text": "(подразумевается) пользователь должен получить работающую программу: собрать/установить и включить автозапуск одной командой",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "R18i",

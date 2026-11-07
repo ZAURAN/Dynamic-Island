@@ -486,3 +486,10 @@ PrivacyService  : event Action<bool micInUse, bool camInUse, string? appName>? C
 - `TrayIcon(openSettings, isHidden, setHidden, restart, exit)`: `OnSettings`, `OnToggleHidden`, `OnRestart`, `OnExit`, `Show`; `RestartCommand.Build(pid, exe, args)`.
 - `AgentConnections(ctx, findCli)`: `ToggleClaude`, `ToggleCodex`, `Error`, `ShowCodexHint`, `CanTouchClaude`, `CanTouchCodex`, `Changed`; при смене `HookPort` переустанавливает хуки (сам `HookServer` перепривязывается только после перезапуска).
 - `SettingsWindow(ctx, agents, monitors, isLight)`, `SettingsLauncher`; `ctx.ShowSettings` — настоящий.
+
+### T08 — установка, README, шлифовка
+
+- `install.ps1 -Destination -NoAutostart -NoShortcut -NoLaunch` (+ `-RunKeyPath`, `-ShortcutPath` для проверок); `uninstall.ps1 -Destination -Purge` (+ `-RunKeyPath`, `-ShortcutPath`, `-ClaudeSettings`, `-CodexHome`, `-DataDir`).
+- `DemoScenarios.TourSteps / TourStep / ScenariosFor / TourTo / ResetForTour`; `--demo tour` — 18 шагов по 3 s.
+- `IslandWindow.Alert(Color)` — вздрагивание и свечение самой формы (таймер). `IslandShapeGeometry.ShoulderX`; плечи полоски 8 DIP. `SlimScrollBar.Style(Color)` — тонкая полоса прокрутки в цвет темы.
+- Замер: `--demo idle` 60 s ≈ 0.3 % одного ядра, 116 МБ; `--demo media` ≈ 1.6 % ядра, эквалайзер 21 кадр/с, 122 МБ.
