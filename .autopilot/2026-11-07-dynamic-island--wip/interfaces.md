@@ -465,3 +465,14 @@ PrivacyService  : event Action<bool micInUse, bool camInUse, string? appName>? C
 - Демо: `agents`, `agents-compact`, `permission`, `permission-expanded`, `done`.
 - «Остров виден» — эвристика (`IsVisible` + `Visual.Mode`): у `IslandWindow` нет публичного флага скрытия.
 
+
+### T04 — Codex
+
+- `AgentHooks.ForCodex(int port, string token)` → один `HookEntry`: `PermissionRequest`, matcher `*`, `command` + `commandWindows`, timeout 330.
+- **Команда хука Codex на Windows:** Codex 0.160 запускает `commandWindows` через `powershell.exe -NoProfile -Command`, без оболочки сессии — через `%COMSPEC% /C "<cmd>"`. Поэтому `cmd.exe /d /c "curl … & exit /b 0"` (выход 0 в обеих). Вариант Claude `; exit 0` под cmd ломается (выход 7).
+- `CodexRolloutParser.Parse(string line, string sessionId, DateTimeOffset now)` → `AgentEvent?`; `CodexRolloutParser.ReadMeta(string line)` → `CodexSessionMeta(Id, Cwd, IsSubagent)?`.
+- `CodexRolloutWatcher(string codexHome, Action<AgentEvent> onEvent[, Func<DateTimeOffset> now])`: `IgnoreCwd`, `Start`, `Stop`, `Poll`; `onEvent` — на рабочем потоке. Файлы старше 15 мин не показываются.
+- `CodexSessionJoin(AgentHub).ApplyFromFile(AgentEvent)` — склейка сессии из файла и из хука: по id, иначе по cwd (только при единственном кандидате).
+- `AgentsModule.ConnectCodex / DisconnectCodex(FeatureContext)`, `CodexHooksPath(ctx)`, константа `CodexTrustHint` — подсказку о `/hooks` показывает таск 07, один раз.
+- Переустановка хука, смена порта или позиции заставляют Codex снова спросить доверие.
+- `AgentPermission(..., string? Cwd = null)`: `HookServer` передаёт cwd хука, `AgentHub` заполняет `s.Cwd ??= p.Cwd`.

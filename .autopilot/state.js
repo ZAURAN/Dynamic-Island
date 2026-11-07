@@ -13,7 +13,7 @@ window.STATE =
   "skillDir": "C:/Users/ganba/.claude/skills/autopilot",
   "baseCommit": "3382c80",
   "startedAt": "2026-11-07T20:29:56+02:00",
-  "updatedAt": "2026-11-07T22:50:13+02:00",
+  "updatedAt": "2026-11-07T23:33:31+02:00",
   "finishedAt": null,
   "stages": [
     {
@@ -217,10 +217,16 @@ window.STATE =
       ],
       "review": "нет",
       "model": "сильная",
-      "status": "in-progress",
+      "status": "done",
       "retries": 0,
       "repairs": 0,
-      "startedAt": "2026-11-07T22:50:13+02:00"
+      "startedAt": "2026-11-07T22:50:13+02:00",
+      "finishedAt": "2026-11-07T23:33:09+02:00",
+      "tests": {
+        "passed": 319,
+        "failed": 0
+      },
+      "commit": "d41d552"
     },
     {
       "id": "05",
@@ -339,9 +345,10 @@ window.STATE =
       ],
       "review": "нет",
       "model": "обычная",
-      "status": "pending",
+      "status": "in-progress",
       "retries": 0,
-      "repairs": 0
+      "repairs": 0,
+      "startedAt": "2026-11-07T23:33:31+02:00"
     },
     {
       "id": "08",
@@ -381,7 +388,7 @@ window.STATE =
     }
   ],
   "tests": {
-    "passed": 260,
+    "passed": 319,
     "failed": 0
   },
   "debt": {
@@ -433,7 +440,11 @@ window.STATE =
     "Features/Agents — безопасность: если в одной сессии запрос B сменит A, минуя null (два одновременных PermissionRequest с одним session_id), кнопки остаются и 0.4 s не перезапускается — клик для A разрешит B (AgentsFeature.cs:248,393,441; AgentHub.cs:119)",
     "Features/Agents — во всплытии «Разрешить» сначала раскрывает остров, ответ — второй клик (IslandWindow.OnIslandPressed)",
     "Features/Agents — Allow/Deny с живым агентом не проверены, только loopback-тест",
-    "Features/Agents — клик в окне между ответом по таймеру и Finish может показать «Работает» (косметика)"
+    "Features/Agents — клик в окне между ответом по таймеру и Finish может показать «Работает» (косметика)",
+    "Features/Agents — пустое состояние страницы агентов подсказывает только про Claude, не про Codex",
+    "Features/Agents/Codex — найденная при старте простаивающая сессия Codex показывается как «Запущен»",
+    "Features/Agents/Codex — вживую не проверены доверие /hooks, вызов хука настоящим Codex, мигание курсора >_ (только по коду), pwsh 7",
+    "Core/Agents/AgentHub — Action у ToolFinished игнорируется"
   ],
   "blind": null,
   "beats": [
@@ -480,9 +491,12 @@ window.STATE =
     "2026-11-07T22:49:20+02:00",
     "2026-11-07T22:49:21+02:00",
     "2026-11-07T22:49:22+02:00",
-    "2026-11-07T22:50:13+02:00"
+    "2026-11-07T22:50:13+02:00",
+    "2026-11-07T23:33:09+02:00",
+    "2026-11-07T23:33:10+02:00",
+    "2026-11-07T23:33:31+02:00"
   ],
-  "rev": 46,
+  "rev": 49,
   "waiting": null,
   "waits": [],
   "log": [
@@ -799,6 +813,32 @@ window.STATE =
       "k": "ticket",
       "ids": [
         "04"
+      ],
+      "act": "start"
+    },
+    {
+      "t": "2026-11-07T23:33:09+02:00",
+      "k": "ticket",
+      "ids": [
+        "04"
+      ],
+      "act": "done",
+      "tests": {
+        "passed": 319,
+        "failed": 0
+      }
+    },
+    {
+      "t": "2026-11-07T23:33:10+02:00",
+      "k": "add",
+      "key": "concerns",
+      "n": 4
+    },
+    {
+      "t": "2026-11-07T23:33:31+02:00",
+      "k": "ticket",
+      "ids": [
+        "07"
       ],
       "act": "start"
     }
