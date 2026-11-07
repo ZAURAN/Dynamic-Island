@@ -1,0 +1,14 @@
+namespace DynamicIsland.Core.Island;
+
+public enum IslandMode { Hidden, Idle, Compact, Peek, Expanded }
+
+public enum ActivityKind { Media, Agents, Timer, Shelf, Chat, Volume, Battery, Keyboard, Privacy, Onboarding }
+
+/// <summary>Compact presence priorities (spec, story 3).</summary>
+public static class Priorities
+{
+    public const int AgentPermission = 100, TimerFinished = 90, AgentWorking = 70,
+                     MediaPlaying = 60, TimerRunning = 50, AgentDone = 40, MediaPaused = 20, None = 0;
+}
+
+public readonly record struct IslandSize(double Width, double Height, double BottomRadius);

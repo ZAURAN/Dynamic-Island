@@ -9,3 +9,6 @@ out/
 release/
 *.log
 .autopilot/serve.*
+bin/
+obj/
+shots/

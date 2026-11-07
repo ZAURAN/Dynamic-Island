@@ -1,0 +1,36 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{6429A8DA-E6FC-4DDD-B072-9A4C6502672F}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DynamicIsland", "src\DynamicIsland\DynamicIsland.csproj", "{C2FBBC4C-B8F3-45A1-9A19-29FFBFF0C4DF}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{672E8781-00DF-45C1-8EB1-F5C7306FF64F}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DynamicIsland.Tests", "tests\DynamicIsland.Tests\DynamicIsland.Tests.csproj", "{F2515320-ED71-4EC1-82BA-6C1990642FBC}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{C2FBBC4C-B8F3-45A1-9A19-29FFBFF0C4DF}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{C2FBBC4C-B8F3-45A1-9A19-29FFBFF0C4DF}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{C2FBBC4C-B8F3-45A1-9A19-29FFBFF0C4DF}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{C2FBBC4C-B8F3-45A1-9A19-29FFBFF0C4DF}.Release|Any CPU.Build.0 = Release|Any CPU
+		{F2515320-ED71-4EC1-82BA-6C1990642FBC}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{F2515320-ED71-4EC1-82BA-6C1990642FBC}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{F2515320-ED71-4EC1-82BA-6C1990642FBC}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{F2515320-ED71-4EC1-82BA-6C1990642FBC}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{C2FBBC4C-B8F3-45A1-9A19-29FFBFF0C4DF} = {6429A8DA-E6FC-4DDD-B072-9A4C6502672F}
+		{F2515320-ED71-4EC1-82BA-6C1990642FBC} = {672E8781-00DF-45C1-8EB1-F5C7306FF64F}
+	EndGlobalSection
+EndGlobal
