@@ -13,7 +13,7 @@ window.STATE =
   "skillDir": "C:/Users/ganba/.claude/skills/autopilot",
   "baseCommit": "3382c80",
   "startedAt": "2026-11-07T20:29:56+02:00",
-  "updatedAt": "2026-11-08T00:40:10+02:00",
+  "updatedAt": "2026-11-08T00:50:39+02:00",
   "finishedAt": null,
   "stages": [
     {
@@ -220,10 +220,10 @@ window.STATE =
       "review": "нет",
       "model": "сильная",
       "status": "done",
-      "retries": 0,
-      "repairs": 0,
       "startedAt": "2026-11-07T22:50:13+02:00",
       "finishedAt": "2026-11-07T23:33:09+02:00",
+      "retries": 0,
+      "repairs": 0,
       "tests": {
         "passed": 319,
         "failed": 0
@@ -348,13 +348,13 @@ window.STATE =
       "review": "нет",
       "model": "обычная",
       "status": "done",
+      "startedAt": "2026-11-07T23:33:31+02:00",
+      "finishedAt": "2026-11-08T00:00:10+02:00",
       "retries": 0,
       "repairs": 1,
-      "startedAt": "2026-11-07T23:33:31+02:00",
       "repairFindings": [
         "тесты запускают App.OnStartup в testhost без песочницы: пишут настоящий Run (testhost.exe --autostart) и %APPDATA%\\DynamicIsland"
       ],
-      "finishedAt": "2026-11-08T00:00:10+02:00",
       "tests": {
         "passed": 356,
         "failed": 0
@@ -394,15 +394,46 @@ window.STATE =
       "review": "нет",
       "model": "обычная",
       "status": "done",
-      "retries": 0,
-      "repairs": 0,
       "startedAt": "2026-11-08T00:00:42+02:00",
       "finishedAt": "2026-11-08T00:39:51+02:00",
+      "retries": 0,
+      "repairs": 0,
       "tests": {
         "passed": 367,
         "failed": 0
       },
       "commit": "23483c6"
+    },
+    {
+      "id": "F1",
+      "title": "Исправления по общему ревью ветки",
+      "requirements": [
+        "R13",
+        "R17i",
+        "R05",
+        "R06",
+        "R08"
+      ],
+      "blockedBy": [],
+      "wave": 6,
+      "zone": [
+        "src/DynamicIsland/App.xaml.cs",
+        "uninstall.ps1",
+        "src/DynamicIsland/Core/Agents/AgentHub.cs",
+        "src/DynamicIsland/Core/Agents/AgentHooks.cs",
+        "src/DynamicIsland/Features/Agents/AgentsFeature.cs",
+        "src/DynamicIsland/Features/Agents/AgentViews.cs",
+        "src/DynamicIsland/Core/Shelf/ShelfStore.cs",
+        "src/DynamicIsland/Features/Shelf/ShelfFeature.cs",
+        "tests/DynamicIsland.Tests/Agents/",
+        "tests/DynamicIsland.Tests/Extras/",
+        "tests/DynamicIsland.Tests/Shell/"
+      ],
+      "review": "да — ремонт ветки",
+      "model": "сильная",
+      "status": "pending",
+      "retries": 0,
+      "repairs": 0
     }
   ],
   "tests": {
@@ -527,9 +558,11 @@ window.STATE =
     "2026-11-08T00:00:42+02:00",
     "2026-11-08T00:39:51+02:00",
     "2026-11-08T00:39:52+02:00",
-    "2026-11-08T00:40:10+02:00"
+    "2026-11-08T00:40:10+02:00",
+    "2026-11-08T00:50:37+02:00",
+    "2026-11-08T00:50:39+02:00"
   ],
-  "rev": 57,
+  "rev": 59,
   "waiting": null,
   "waits": [],
   "log": [
@@ -939,6 +972,17 @@ window.STATE =
       "k": "stage",
       "id": "review",
       "act": "start"
+    },
+    {
+      "t": "2026-11-08T00:50:37+02:00",
+      "k": "tickets",
+      "n": 9
+    },
+    {
+      "t": "2026-11-08T00:50:39+02:00",
+      "k": "add",
+      "key": "report",
+      "n": 13
     }
   ],
   "reqList": [
@@ -1057,6 +1101,19 @@ window.STATE =
   "report": [
     "Во время проверки музыки исполнитель случайно кликнул 5 раз в окно Chrome пользователя (страница Epidemic Sound, адресная строка), нажал «пуск/пауза» и на ~3 s включил Spotify; после этого синтетический ввод на экране запрещён",
     "Исполнитель чата до запрета ввода один раз нажал Ctrl+Alt+Space — открылся быстрый ввод Claude Desktop пользователя; ещё были клики в поле острова",
-    "Тесты таска 07 записали в автозапуск Windows (HKCU\\...\\Run) значение DynamicIsland = testhost.exe --autostart и создали %APPDATA%\\DynamicIsland — значение удалено, обе папки данных перенесены в резерв в scratchpad; причина — App.OnStartup срабатывал внутри testhost без песочницы"
+    "Тесты таска 07 записали в автозапуск Windows (HKCU\\...\\Run) значение DynamicIsland = testhost.exe --autostart и создали %APPDATA%\\DynamicIsland — значение удалено, обе папки данных перенесены в резерв в scratchpad; причина — App.OnStartup срабатывал внутри testhost без песочницы",
+    "Пока остров выключен, чужая программа на этом компьютере может занять его порт и сама ответить «разрешить» на запрос Claude Code или Codex. Надёжная защита (шифрованный канал с закреплённым ключом или именованный канал) — отдельная доработка",
+    "Если в настройках Claude повторён один и тот же ключ, подключение и отключение острова молча не срабатывают, а ошибка выходит по-английски",
+    "Удаление пишет «Хуки убраны», даже если файл настроек Claude отказался меняться — тогда хуки остаются",
+    "Текст отказа «Отклонено в Dynamic Island» в некоторых терминалах может прийти искажённым; сам отказ работает",
+    "Сессия Codex, закончившая работу до запуска острова, показывается как «Запущен», а не «Ждёт тебя»",
+    "Кнопки «Разрешить / Отклонить» во всплытии отвечают со второго клика: первый раскрывает панель (так задумано ради безопасности)",
+    "Горячую клавишу чата никто не нажимал руками — проверьте один раз",
+    "Если во время набора в чате нажать Alt+F4, остров пропадает до «Перезапустить» в трее",
+    "Второй запуск программы открывает настройки, но окно может появиться позади текущего",
+    "install.ps1 -NoAutostart без -NoLaunch автозапуск не выключает — флаг рассчитан на проверки",
+    "Во время прогона тестов (~80 s) тестовый процесс занимает порт острова и горячую клавишу чата",
+    "Часть тестов окна острова опирается на его внутреннее устройство и сломается при перестройке окна",
+    "Если выключить и снова включить «Музыку» в течение 5 минут после паузы, трек на паузе остаётся в компактном виде навсегда"
   ]
 }
