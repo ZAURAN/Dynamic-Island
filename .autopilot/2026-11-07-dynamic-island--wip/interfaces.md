@@ -476,3 +476,13 @@ PrivacyService  : event Action<bool micInUse, bool camInUse, string? appName>? C
 - `AgentsModule.ConnectCodex / DisconnectCodex(FeatureContext)`, `CodexHooksPath(ctx)`, константа `CodexTrustHint` — подсказку о `/hooks` показывает таск 07, один раз.
 - Переустановка хука, смена порта или позиции заставляют Codex снова спросить доверие.
 - `AgentPermission(..., string? Cwd = null)`: `HookServer` передаёт cwd хука, `AgentHub` заполняет `s.Cwd ??= p.Cwd`.
+
+### T07 — трей, настройки, автозапуск, первый запуск
+
+- `AppSettings.ChatHotkeyCombo` (string, по умолчанию `"Ctrl+Alt+Space"`; допустимы id из `HotkeyChoices.All`; неизвестное значение читается как умолчание). `HotkeyChoices.All / Find / Order / Claim`, `ChatHotkeyState` в `ctx.Services` (D01).
+- `AutostartService(string runKeyPath = RealRunKey)`: `IsEnabled()`, `Current()`, `Enable(exe)`, `Disable()`; статические `For(AppPaths)` (null в песочнице), `Apply(svc, want, exe)`, `CommandFor(exe)`. **`Enable` пишет только для exe с именем `DynamicIsland.exe`**, остальным отказывает с записью в лог.
+- **`App.OnStartup` выходит сразу, если точка входа не `DynamicIsland`** (`Assembly.GetEntryAssembly()`); `App.StartupRan` — флаг для теста-сторожа. Причина: `new App()` ставит старт в очередь диспетчера, и любая прокачка диспетчера в тесте запускала полный старт внутри testhost (настоящие `Run`, `%APPDATA%`, `%LOCALAPPDATA%`).
+- `FirstRun.Run(store, s, autostart, exe, cliExists)` → `FirstRunResult(Ran, ClaudeFound, CodexFound)` в `ctx.Services`; `OnboardingModule` (Order 200).
+- `TrayIcon(openSettings, isHidden, setHidden, restart, exit)`: `OnSettings`, `OnToggleHidden`, `OnRestart`, `OnExit`, `Show`; `RestartCommand.Build(pid, exe, args)`.
+- `AgentConnections(ctx, findCli)`: `ToggleClaude`, `ToggleCodex`, `Error`, `ShowCodexHint`, `CanTouchClaude`, `CanTouchCodex`, `Changed`; при смене `HookPort` переустанавливает хуки (сам `HookServer` перепривязывается только после перезапуска).
+- `SettingsWindow(ctx, agents, monitors, isLight)`, `SettingsLauncher`; `ctx.ShowSettings` — настоящий.
