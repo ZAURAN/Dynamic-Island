@@ -17,6 +17,7 @@ public sealed class AppSettings
     public FeatureToggles Features { get; set; } = new();
     public ChatProvider DefaultChatProvider { get; set; } = ChatProvider.Claude;
     public bool ChatHotkey { get; set; } = true;             // Ctrl+Alt+Space
+    public string ChatHotkeyCombo { get; set; } = "Ctrl+Alt+Space";   // preferred combo (D01): one of HotkeyChoices.All; taken → first free of the rest
     public bool ClaudeConnected { get; set; }
     public bool CodexApprovalsConnected { get; set; }
     public bool ApprovalsInIsland { get; set; } = true;

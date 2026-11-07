@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net.Http;
 using System.Threading.Tasks;
 using System.Windows;
@@ -6,9 +7,11 @@ using System.Windows.Media;
 using DynamicIsland.Core.Island;
 using DynamicIsland.Core.Settings;
 using DynamicIsland.Demo;
+using DynamicIsland.Features.Onboarding;
 using DynamicIsland.Platform;
 using DynamicIsland.UI;
 using DynamicIsland.UI.Composition;
+using DynamicIsland.UI.Settings;
 
 namespace DynamicIsland;
 
@@ -20,10 +23,20 @@ public partial class App : Application
 
     SingleInstance? _instance;
     IslandWindow? _window;
+    TrayIcon? _tray;
+    MonitorService? _monitors;
+    bool _hiddenByUser;
+
+    /// <summary>True once the real startup ran (below the host check); tests assert it stays false.</summary>
+    public static bool StartupRan { get; private set; }
 
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        // `new App()` queues OnStartup on the dispatcher; a test host that pumps it (testhost.exe) must not start the
+        // island: it would write the real Run key and %APPDATA%. Only DynamicIsland's own entry point does.
+        if (System.Reflection.Assembly.GetEntryAssembly() != typeof(App).Assembly) return;
+        StartupRan = true;
         // ponytail: software rendering — the D3D device costs ~55 MB of working set for one small layered
         // window (R16i: < 150 MB) and a layered window is read back to system memory every frame anyway;
         // animations cost ~40 % more CPU. Revisit with a hardware path if animation CPU becomes the problem.
@@ -63,6 +76,22 @@ public partial class App : Application
         // The context owns the current settings and subscribes to store.Changed before anyone else.
         var ctx = new FeatureContext(hub, paths, store, settings, Dispatcher, isDemo: Args.Demo != null, Args);
 
+        // Shell (task 07): autostart, first run, agent connections, settings window, tray.
+        string exe = Environment.ProcessPath ?? "";
+        var autostart = AutostartService.For(paths);           // null in a sandbox: the real Run key is out of reach
+        var cli = new CliLocator();
+        var agents = ctx.Services.Get(() => new AgentConnections(ctx, cli.Find));
+        if (Args.Demo == null)
+        {
+            var first = FirstRun.Run(store, settings, autostart, exe, n => cli.Find(n) != null);
+            ctx.Services.Get(() => first);
+            if (!first.Ran) AutostartService.Apply(autostart, settings.Autostart, exe);   // keep the Run value pointing at this exe
+        }
+        store.Changed += st => AutostartService.Apply(autostart, st.Autostart, exe);
+        _monitors = new MonitorService();
+        var settingsUi = new SettingsLauncher(() => new SettingsWindow(ctx, agents, _monitors.All, () => SettingsTheme.AppsUseLightTheme()));
+        ctx.ShowSettings = settingsUi.Show;
+
         FeatureManager? manager = null;
         IReadOnlyList<IIslandFeature> features;
         if (Args.Demo != null && DemoScenarios.IsShellScenario(Args.Demo))
@@ -78,13 +107,34 @@ public partial class App : Application
         store.Changed += s => _window.MoveToMonitor(s.MonitorDeviceName);   // also re-reads idle style / fullscreen preference
         _window.Show();
 
+        if (Args.Demo == null)
+        {
+            _tray = new TrayIcon(ctx.ShowSettings, () => _hiddenByUser,
+                h => { _hiddenByUser = h; _window.SetHiddenByUser(h); }, Restart, () => Shutdown(0));
+            _tray.Show();
+        }
+
         if (Args.Demo != null) DemoScenarios.Run(Args.Demo, ctx, features);
         else manager!.StartEnabled();
+        if (Args.OpenSettings) Dispatcher.BeginInvoke(ctx.ShowSettings);
+    }
+
+    /// <summary>A hidden PowerShell waits for this process to end, then starts it again — no mutex or port clash.</summary>
+    void Restart()
+    {
+        try
+        {
+            Process.Start(RestartCommand.Build(Environment.ProcessId, Environment.ProcessPath!, Environment.GetCommandLineArgs().Skip(1).ToList()));
+        }
+        catch (Exception ex) { Log.Error(ex, "restart"); return; }        // could not launch the helper: keep running
+        Shutdown(0);
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
         Log.Info($"exit code={e.ApplicationExitCode}");
+        _tray?.Dispose();
+        _monitors?.Dispose();
         _instance?.Dispose();
         base.OnExit(e);
     }

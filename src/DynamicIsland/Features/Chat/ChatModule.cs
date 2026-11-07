@@ -8,6 +8,7 @@ using DynamicIsland.Core.Settings;
 using DynamicIsland.Platform;
 using DynamicIsland.UI;
 using DynamicIsland.UI.Composition;
+using DynamicIsland.UI.Settings;
 
 namespace DynamicIsland.Features.Chat;
 
@@ -18,19 +19,19 @@ public sealed class ChatModule : IFeatureModule
 }
 
 /// <summary>
-/// «Спросить»: ask Claude Code / Codex from the island. Owns the Ctrl+Alt+Space hotkey and keyboard mode:
+/// «Спросить»: ask Claude Code / Codex from the island. Owns the chat hotkey (Ctrl+Alt+Space, or the first free of
+/// the D01 fallbacks — see <see cref="HotkeyChoices"/>) and keyboard mode:
 /// typing activates the island (and pins it open); Esc collapses and gives activation back to the previous window.
 /// No compact/peek presence. UI thread only.
 /// </summary>
 sealed class ChatFeature : IIslandFeature
 {
-    public const ModifierKeys HotkeyModifiers = ModifierKeys.Control | ModifierKeys.Alt;
-    public const Key HotkeyKey = Key.Space;
-
     readonly FeatureContext _ctx;
     readonly ChatViewModel _vm;
     IslandWindow? _hooked;
-    bool _started, _hotkeyOn, _keyboard;
+    bool _started, _keyboard;
+    string? _combo;                // the combo id we last tried to get
+    ChatHotkeyState HotkeyState => _ctx.Services.Get(() => new ChatHotkeyState());
     IntPtr _previousForeground;
     double _height;
 
@@ -77,8 +78,7 @@ sealed class ChatFeature : IIslandFeature
     {
         _started = false;
         _ctx.Store.Changed -= ApplyHotkey;
-        if (_hotkeyOn) Hotkeys.Unregister(HotkeyModifiers, HotkeyKey);
-        _hotkeyOn = false;
+        ReleaseHotkey();
         _vm.Stop();
         EndTyping(restoreForeground: false);
     }
@@ -96,10 +96,24 @@ sealed class ChatFeature : IIslandFeature
     void ApplyHotkey(AppSettings s)
     {
         if (!_started) return;
-        bool want = s.ChatHotkey;
-        if (want == _hotkeyOn && !(want && Hotkeys.IsTaken(HotkeyModifiers, HotkeyKey))) return;
-        if (want) _hotkeyOn = Hotkeys.Register(HotkeyModifiers, HotkeyKey, OnHotkey);   // taken → logged, IsTaken for settings
-        else { Hotkeys.Unregister(HotkeyModifiers, HotkeyKey); _hotkeyOn = false; }
+        if (!s.ChatHotkey) { ReleaseHotkey(); _combo = null; return; }
+        var preferred = HotkeyChoices.Find(s.ChatHotkeyCombo);
+        var active = HotkeyState.Active;
+        if (active == preferred || (active != null && _combo == preferred.Id)) return;   // held; unrelated settings change
+        _combo = preferred.Id;
+        // The preferred combo first; taken → the next free one (D01). Registering is the probe: a combo we win is
+        // kept, so no combo is ever held "just to check".
+        var old = active;
+        if (old != null) Hotkeys.Unregister(old.Modifiers, old.Key);           // Register() of another combo must not clash with our own
+        var won = HotkeyChoices.Claim(HotkeyChoices.Order(preferred.Id), c => Hotkeys.Register(c.Modifiers, c.Key, OnHotkey), HotkeyState);
+        if (won == null) Log.Warn("chat hotkey: every offered combo is taken by other apps");
+    }
+
+    void ReleaseHotkey()
+    {
+        if (HotkeyState.Active is { } a) Hotkeys.Unregister(a.Modifiers, a.Key);
+        HotkeyState.Busy.Clear();
+        HotkeyState.Set(null);
     }
 
     void OnHotkey()
