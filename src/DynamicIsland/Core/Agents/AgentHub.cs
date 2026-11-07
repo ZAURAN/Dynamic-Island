@@ -113,6 +113,7 @@ public sealed class AgentHub
             s = new AgentSession { Id = p.SessionId, Provider = p.Provider, TurnStartedAt = p.At };
             _sessions.Add(s);
         }
+        s.Cwd ??= p.Cwd;
         if (p.At > s.LastEventAt) s.LastEventAt = p.At;
         var answer = new TaskCompletionSource<PermissionDecision>(TaskCreationOptions.RunContinuationsAsynchronously);
         _waiting[p.RequestId] = (s, answer);

@@ -187,7 +187,7 @@ public sealed class HookServer
         // The hook gives up (Claude Code timeout, Esc) by closing the connection: then stop asking in the island.
         using var gone = CancellationTokenSource.CreateLinkedTokenSource(stop);
         _ = WatchClose(stream, gone);
-        var p = new AgentPermission(Guid.NewGuid().ToString("N"), provider, e.SessionId, e.ToolName ?? "", e.Action ?? e.ToolName ?? "", e.At);
+        var p = new AgentPermission(Guid.NewGuid().ToString("N"), provider, e.SessionId, e.ToolName ?? "", e.Action ?? e.ToolName ?? "", e.At, e.Cwd);
         var s = _settings();
         var timeout = TimeSpan.FromSeconds(Math.Clamp(s.ApprovalTimeoutSec, 15, 300));
         var token = gone.Token;                          // read here: the lambda may run after «gone» is disposed

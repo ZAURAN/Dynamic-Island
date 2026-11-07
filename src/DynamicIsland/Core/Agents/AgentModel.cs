@@ -41,7 +41,8 @@ public sealed class AgentSession
     public AgentPermission? Pending { get; set; }
 }
 
+/// <summary><c>Cwd</c> (from the hook payload) names a session the permission creates; Codex sessions are also joined by it.</summary>
 public sealed record AgentPermission(string RequestId, AgentProvider Provider, string SessionId,
-                                     string ToolName, string Action, DateTimeOffset At);
+                                     string ToolName, string Action, DateTimeOffset At, string? Cwd = null);
 
 public enum PermissionDecision { Allow, Deny, Terminal }
