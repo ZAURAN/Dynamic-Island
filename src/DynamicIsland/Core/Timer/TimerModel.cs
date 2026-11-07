@@ -1,4 +1,4 @@
-namespace DynamicIsland.Core.Timer;
+namespace DynamicIsland.Core.Countdown;
 
 /// <summary>Countdown with an injected clock. Not thread-safe (UI thread).</summary>
 public sealed class TimerModel

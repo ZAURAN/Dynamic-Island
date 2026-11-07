@@ -5,7 +5,7 @@ using DynamicIsland.Platform;
 using DynamicIsland.UI;
 using DynamicIsland.UI.Composition;
 
-namespace DynamicIsland.Features.Keyboard;
+namespace DynamicIsland.Features.KeyboardHud;
 
 public sealed class KeyboardModule : IFeatureModule
 {

@@ -1,7 +1,7 @@
 using DynamicIsland.UI;
 using DynamicIsland.UI.Composition;
 
-namespace DynamicIsland.Features.Timer;
+namespace DynamicIsland.Features.TimerHud;
 
 public sealed class TimerModule : IFeatureModule
 {

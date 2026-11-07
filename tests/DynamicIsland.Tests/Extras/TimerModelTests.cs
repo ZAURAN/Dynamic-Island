@@ -1,4 +1,4 @@
-using DynamicIsland.Core.Timer;
+using DynamicIsland.Core.Countdown;
 
 namespace DynamicIsland.Tests.Extras;
 

@@ -8,14 +8,14 @@ using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Threading;
 using DynamicIsland.Core.Island;
-using DynamicIsland.Core.Timer;
+using DynamicIsland.Core.Countdown;
 using DynamicIsland.Features.Battery;
 using DynamicIsland.Platform;
 using DynamicIsland.UI;
 using DynamicIsland.UI.Composition;
 using DynamicIsland.UI.Controls;
 
-namespace DynamicIsland.Features.Timer;
+namespace DynamicIsland.Features.TimerHud;
 
 /// <summary>
 /// Countdown in the island: presets and ±1 min on the page, a ring + remaining time in the compact view, and on

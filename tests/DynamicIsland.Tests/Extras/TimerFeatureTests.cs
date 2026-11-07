@@ -2,7 +2,7 @@ using System.IO;
 using System.Windows.Threading;
 using DynamicIsland.Core.Island;
 using DynamicIsland.Core.Settings;
-using DynamicIsland.Features.Timer;
+using DynamicIsland.Features.TimerHud;
 using DynamicIsland.Platform;
 using DynamicIsland.UI.Composition;
 
