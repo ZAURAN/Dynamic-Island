@@ -537,7 +537,8 @@ public sealed partial class IslandWindow : Window
             if (_current != null && v.Mode == IslandMode.Peek && peek != null && !ReferenceEquals(peek, _current.Peek))
             {
                 _current.Peek = peek;                          // same key re-peeked: new payload, no transition
-                _current.Root.Child = Safe(() => Feature(peek.Kind)?.CreatePeek(peek), "peek") ?? new Border();
+                var inner = Safe(() => Feature(peek.Kind)?.CreatePeek(peek), "peek");
+                _current.Root.Child = new Border { Padding = new Thickness(18, 10, 18, 10), Child = inner };   // as in Build
             }
             return;
         }
