@@ -64,7 +64,8 @@ public sealed partial class IslandWindow : Window
     (double W, double H) _swapFrom;
     ActivityKind? _bubbleKind;
     ActivityKind? _requestedPage;
-    bool _pinned, _force, _hiddenFs, _hiddenUser, _keyboardMode, _dotsWanted;
+    bool _pinned, _force, _hiddenFs, _hiddenUser, _keyboardMode, _dotsWanted, _mic, _cam;
+    double _reserve;                                   // strip at each side of the shape kept free for the privacy dots
     DateTimeOffset _forceSince;
 
     public IslandWindow(ActivityHub hub, IReadOnlyList<IIslandFeature> features, Func<AppSettings> settings)
@@ -211,7 +212,8 @@ public sealed partial class IslandWindow : Window
         _micDot.Visibility = mic ? Visibility.Visible : Visibility.Collapsed;
         _camDot.Visibility = cam ? Visibility.Visible : Visibility.Collapsed;
         _dotsWanted = mic || cam;
-        PlaceDots();
+        _mic = mic; _cam = cam;
+        Recompute();                                   // the island widens (or shrinks back) around the dots
     }
 
     /// <summary>Re-centers on the named monitor (null = primary) and re-reads the settings.</summary>
@@ -404,7 +406,9 @@ public sealed partial class IslandWindow : Window
             IdleStyle: _settings().IdleStyle,
             CompactContentWidth: Feature(_hub.Primary)?.CompactContentWidth ?? 300,
             ExpandedPageHeight: (Feature(page)?.ExpandedPageHeight ?? 160) + Chrome(pages.Count));
-        Apply(IslandPresenter.Compute(input), pages, keepTune);
+        var visual = IslandPresenter.Compute(input);
+        _reserve = PrivacyDotsLayout.Reserve(_mic, _cam, visual.Mode);
+        Apply(PrivacyDotsLayout.Widen(visual, _reserve), pages, keepTune);
     }
 
     void Apply(IslandVisual v, List<IIslandFeature> pages, bool keepTune)
@@ -506,8 +510,9 @@ public sealed partial class IslandWindow : Window
 
         if (_current is { TracksWidth: true } c)
         {
-            c.Root.Width = w;
-            Canvas.SetLeft(c.Root, CenterX - w / 2);
+            double cw = Math.Max(0, w - 2 * _reserve);
+            c.Root.Width = cw;
+            Canvas.SetLeft(c.Root, CenterX - cw / 2);
         }
 
         double scale = Math.Max(0, _bubbleScale.Value);
@@ -526,8 +531,9 @@ public sealed partial class IslandWindow : Window
         _dots.Visibility = _dotsWanted && h > 12 ? Visibility.Visible : Visibility.Collapsed;
         if (_dots.Visibility != Visibility.Visible) return;
         _dots.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        Canvas.SetLeft(_dots, CenterX + Math.Max(0, _w.Value) / 2 - 12 - _dots.DesiredSize.Width);
-        Canvas.SetTop(_dots, (Math.Min(h, 36) - 6) / 2);
+        var box = PrivacyDotsLayout.Dots(new IslandSize(Math.Max(0, _w.Value), h, 0), CenterX, _mic, _cam, _reserve);
+        Canvas.SetLeft(_dots, box.Left);
+        Canvas.SetTop(_dots, box.Top);
     }
 
     // ───────────────────────────── content ─────────────────────────────
@@ -561,8 +567,9 @@ public sealed partial class IslandWindow : Window
                 _current.Root.Height = v.Size.Height;          // feature size changed (RequestLayout): same layer, new size
                 if (!_current.TracksWidth)
                 {
-                    _current.Root.Width = v.Size.Width;
-                    Canvas.SetLeft(_current.Root, CenterX - v.Size.Width / 2);
+                    double cw = v.Size.Width - 2 * _reserve;
+                    _current.Root.Width = cw;
+                    Canvas.SetLeft(_current.Root, CenterX - cw / 2);
                 }
             }
             var peek = _hub.Peeks.Current;
@@ -607,7 +614,7 @@ public sealed partial class IslandWindow : Window
         if (v.Content is not { } kind || p.Key.Length == 0) return null;
         var f = Feature(kind);
         FrameworkElement? child;
-        double width = v.Size.Width, height = v.Size.Height;
+        double width = v.Size.Width - 2 * _reserve, height = v.Size.Height;
         PeekRequest? peek = null;
         bool tracks = false;
         switch (v.Mode)

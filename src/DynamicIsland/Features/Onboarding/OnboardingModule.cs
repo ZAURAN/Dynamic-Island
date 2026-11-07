@@ -25,6 +25,8 @@ public sealed class OnboardingModule : IFeatureModule
 sealed class OnboardingFeature : IIslandFeature
 {
     const string PeekKey = "onboarding";
+    /// <summary>The card gives the island back after this long without an answer; the offer stays in the expanded view and in settings.</summary>
+    public static readonly TimeSpan PeekLifetime = TimeSpan.FromSeconds(8);
     public const string AutostartLine = "Запускается вместе с Windows — выключить в настройках";
 
     readonly FeatureContext _ctx;
@@ -70,6 +72,7 @@ sealed class OnboardingFeature : IIslandFeature
     {
         _active = false;
         if (_agents != null) _agents.Changed -= OnAgentsChanged;
+        _ctx.Hub.PresenceChanged -= YieldToActivity;
         _ctx.Hub.DismissPeek(PeekKey);
     }
 
@@ -85,6 +88,8 @@ sealed class OnboardingFeature : IIslandFeature
     void Begin(bool claude, bool codex)
     {
         _agents = _ctx.Services.TryGet<AgentConnections>();
+        _ctx.Hub.PresenceChanged -= YieldToActivity;
+        _ctx.Hub.PresenceChanged += YieldToActivity;
         _claude = claude; _codex = codex;
         _active = claude || codex;
         _ctx.Island?.PlayIntro();
@@ -92,12 +97,19 @@ sealed class OnboardingFeature : IIslandFeature
         delay.Tick += (_, _) =>
         {
             delay.Stop();
+            if (_ctx.Hub.Primary != null && !_demo) return;          // an agent / music is already on: not over it
             _ctx.Hub.RequestPeek(new PeekRequest(ActivityKind.Onboarding, PeekKey,
-                TimeSpan.FromSeconds(_active ? 0 : 6), Sticky: _active, Priority: 30, Payload: null));
+                _demo ? TimeSpan.Zero : _active ? PeekLifetime : TimeSpan.FromSeconds(6), Sticky: _demo, Priority: 30, Payload: null));
         };
         delay.Start();
         if (_agents != null) _agents.Changed += OnAgentsChanged;
         _ctx.Island?.RequestLayout();
+    }
+
+    /// <summary>Something real appeared (agent working or asking, music, timer): the greeting steps aside.</summary>
+    void YieldToActivity()
+    {
+        if (!_demo && _ctx.Hub.Primary != null) _ctx.Hub.DismissPeek(PeekKey);
     }
 
     bool Pending(string which) => !_later.Contains(which) && (which == "claude" ? _claude && !Connected(true) : _codex && !Connected(false));
