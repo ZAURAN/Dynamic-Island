@@ -74,8 +74,9 @@ public sealed class AgentsFeature : IIslandFeature
         _clock.Stop();
         foreach (var key in _permissionPeeks) _ctx.Hub.DismissPeek(key);
         _permissionPeeks.Clear();
-        foreach (var p in _hub.Sessions.Select(s => s.Pending).OfType<AgentPermission>().ToList())
-            _hub.Resolve(p.RequestId, PermissionDecision.Terminal);   // nobody can answer them in the island now
+        // nobody can answer them in the island now; answering one shows the session's next queued request — loop until none
+        while (_hub.Sessions.Select(s => s.Pending).OfType<AgentPermission>().FirstOrDefault() is { } p)
+            _hub.Resolve(p.RequestId, PermissionDecision.Terminal);
         _ctx.Hub.SetPresence(Kind, 0);
     }
 
@@ -234,7 +235,7 @@ public sealed class AgentsFeature : IIslandFeature
         Grid.SetColumn(project, 2);
         top.Children.Add(project);
 
-        var buttons = PermissionButtons(() => p.RequestId);
+        var buttons = PermissionButtons(p.RequestId);
         buttons.VerticalAlignment = VerticalAlignment.Bottom;
         var body = new Grid { Margin = new Thickness(18, 9, 18, 9), Children = { top, buttons } };
         top.VerticalAlignment = VerticalAlignment.Top;
@@ -243,9 +244,10 @@ public sealed class AgentsFeature : IIslandFeature
         return new Grid { Margin = new Thickness(-18, -10, -18, -10), Children = { AgentViews.PulseRim(IslandLayout.Peek.BottomRadius), body } };
     }
 
-    StackPanel PermissionButtons(Func<string?> requestId)
+    /// <summary>Buttons bound to one request: a click answers exactly the request that was on screen, never a later one.</summary>
+    StackPanel PermissionButtons(string requestId)
     {
-        void Answer(PermissionDecision d) { if (requestId() is { } id) _hub.Resolve(id, d); }
+        void Answer(PermissionDecision d) => _hub.Resolve(requestId, d);
         return new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -369,9 +371,10 @@ public sealed class AgentsFeature : IIslandFeature
         readonly TextBlock _project = Text("BodyText"), _status = Text("CaptionText"), _time = Text("TabularText"), _message = Text("CaptionText");
         readonly FrameworkElement _check = AgentViews.CheckMark(16, draw: false);
         readonly IconButton _folder = new() { Glyph = "\uE838", Width = 28, Height = 28, FontSize = 13, Margin = new Thickness(8, 0, 0, 0), ToolTip = "Открыть папку" };
-        readonly StackPanel _buttons;
+        readonly AgentsFeature _f;
+        readonly Border _buttons = new() { Margin = new Thickness(30, 8, 0, 0), Height = 28 };
         AgentSession? _session;
-        string? _folderFor;
+        string? _folderFor, _buttonsFor;
 
         public Border Root { get; }
 
@@ -390,9 +393,7 @@ public sealed class AgentsFeature : IIslandFeature
             _message.MaxHeight = 32;
             _message.Margin = new Thickness(30, 2, 0, 2);
             _folder.Click += (_, _) => OpenFolder(_session?.Cwd);
-            _buttons = f.PermissionButtons(() => _session?.Pending?.RequestId);
-            _buttons.Margin = new Thickness(30, 8, 0, 0);
-            _buttons.Height = 28;
+            _f = f;
 
             var main = new Grid { Height = 40 };
             main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });
@@ -438,6 +439,12 @@ public sealed class AgentsFeature : IIslandFeature
             _check.Visibility = s.State == AgentState.Done ? Visibility.Visible : Visibility.Collapsed;
             _message.Text = HasMessage(s) ? OneLine(s.LastMessage!) : "";
             _message.Visibility = HasMessage(s) ? Visibility.Visible : Visibility.Collapsed;
+            if (s.Pending?.RequestId != _buttonsFor)
+            {
+                // new buttons per request: they answer only it, and appearing restarts FullClick's 0.4 s
+                _buttonsFor = s.Pending?.RequestId;
+                _buttons.Child = _buttonsFor is { } id ? _f.PermissionButtons(id) : null;
+            }
             _buttons.Visibility = s.Pending != null ? Visibility.Visible : Visibility.Collapsed;
             if (_folderFor != s.Cwd)
             {

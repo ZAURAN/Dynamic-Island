@@ -51,12 +51,15 @@ public sealed class ShelfFeature(FeatureContext ctx) : IIslandFeature
 
     internal ShelfViewModel ViewModel { get; } = new();
 
+    /// <summary>The item was deleted (<see cref="ShelfStore.IsGone"/>); tests put a hanging check here.</summary>
+    internal Func<string, bool> IsGone { get; init; } = ShelfStore.IsGone;
+
     // ───────────────────────────── lifecycle ─────────────────────────────
 
     public void Start()
     {
-        EnsureStore().PruneMissing();
         Sync();
+        _ = DropGoneAsync(EnsureStore().Items.ToList());
         if (ctx.Island is { } w && _island == null)
         {
             _island = w;
@@ -168,12 +171,29 @@ public sealed class ShelfFeature(FeatureContext ctx) : IIslandFeature
         finally { ctx.Island?.SetPinned(false); }
     }
 
-    void Open(string path)
+    /// <summary>Existence checks never run on the UI thread: a dead share would freeze the island for its network timeout.</summary>
+    async Task DropGoneAsync(IReadOnlyList<string> paths)
     {
-        if (!File.Exists(path) && !Directory.Exists(path)) { EnsureStore().PruneMissing(); Sync(); return; }
+        var isGone = IsGone;
+        List<string> gone;
+        try { gone = await Task.Run(() => paths.Where(isGone).ToList()).ConfigureAwait(false); }
+        catch (Exception ex) { Log.Warn(ex, "shelf check"); return; }
+        if (gone.Count > 0) await Drop(gone);
+    }
+
+    Task Drop(IReadOnlyList<string> gone) => ctx.Ui.InvokeAsync(() =>
+    {
+        foreach (var p in gone) EnsureStore().Remove(p);
+        Sync();
+    }).Task;
+
+    /// <summary>A click: check and ShellExecute off the UI thread — ShellExecute on a dead share blocks just the same.</summary>
+    internal Task Open(string path) => Task.Run(async () =>
+    {
+        if (IsGone(path)) { await Drop([path]); return; }
         try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true }); }
         catch (Exception ex) { Log.Warn(ex, "shelf open " + path); }
-    }
+    });
 
     // ───────────────────────────── views ─────────────────────────────
 
@@ -279,7 +299,9 @@ public sealed class ShelfFeature(FeatureContext ctx) : IIslandFeature
 
         FrameworkElement Row(string path)
         {
-            bool isFolder = Directory.Exists(path) || Path.GetExtension(path).Length == 0;
+            // ponytail: icon by name only — no disk access while the page builds (a dead share would freeze it);
+            // a folder named like «v1.2» gets the file icon. Remember the kind at drop time if that ever matters.
+            bool isFolder = Path.GetExtension(path).Length == 0;
             var name = ExtrasUi.Text(Path.GetFileName(path.TrimEnd('\\', '/')) is { Length: > 0 } n ? n : path, "BodyText");
             name.Margin = new Thickness(0, 0, 8, 0);
             var icon = ExtrasUi.GlyphText(isFolder ? "\uE8B7" : "\uE8A5", 16, ExtrasUi.Res("TextSecondaryBrush"));
@@ -321,7 +343,7 @@ public sealed class ShelfFeature(FeatureContext ctx) : IIslandFeature
                 pressedAt = null;
                 _f.DragOut(row, path);
             };
-            row.MouseLeftButtonUp += (_, _) => { pressedAt = null; if (!dragged) _f.Open(path); };
+            row.MouseLeftButtonUp += (_, _) => { pressedAt = null; if (!dragged) _ = _f.Open(path); };
             row.MouseLeave += (_, _) => pressedAt = null;
             return row;
         }

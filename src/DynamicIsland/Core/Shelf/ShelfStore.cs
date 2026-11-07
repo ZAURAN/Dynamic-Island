@@ -54,12 +54,35 @@ public sealed class ShelfStore
         Save();
     }
 
-    /// <summary>Drops entries whose file or folder no longer exists; returns how many.</summary>
+    /// <summary>Drops entries that are <see cref="IsGone"/>; returns how many. File system calls — keep it off the UI thread.</summary>
     public int PruneMissing()
     {
-        int n = _items.RemoveAll(p => !File.Exists(p) && !Directory.Exists(p));
+        int n = _items.RemoveAll(IsGone);
         if (n > 0) Save();
         return n;
+    }
+
+    /// <summary>
+    /// The item was deleted: its folder is there, the item is not. Network paths (UNC, mapped drives) are never checked —
+    /// a dead share costs a network timeout and would wipe the item; an unreachable folder (drive out) keeps the item too.
+    /// </summary>
+    public static bool IsGone(string path)
+    {
+        try
+        {
+            if (IsNetwork(path) || File.Exists(path) || Directory.Exists(path)) return false;
+            var parent = Path.GetDirectoryName(Path.GetFullPath(path).TrimEnd('\\', '/'));
+            return parent != null && Directory.Exists(parent);
+        }
+        catch { return false; }                      // a path we cannot even parse: leave it to the user's ×
+    }
+
+    static bool IsNetwork(string path)
+    {
+        if (path.StartsWith(@"\\") || path.StartsWith("//")) return true;          // \\server\share, \\?\UNC\… (and \\?\C:\ — not worth telling apart)
+        var root = Path.GetPathRoot(path);
+        // a mapped or vanished drive letter; GetDriveType reads the local mount table, no round trip to the server
+        return root is { Length: >= 2 } && root[1] == ':' && new DriveInfo(root).DriveType is DriveType.Network or DriveType.NoRootDirectory;
     }
 
     static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);

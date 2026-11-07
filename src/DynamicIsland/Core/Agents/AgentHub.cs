@@ -14,7 +14,9 @@ public sealed class AgentHub
     readonly List<AgentSession> _sessions = new();
     readonly List<string> _ignoredDirs = new();
     readonly HashSet<(AgentProvider, string)> _ignoredSessions = new();
-    readonly Dictionary<string, (AgentSession Session, TaskCompletionSource<PermissionDecision> Answer)> _waiting = new();
+    readonly List<Waiting> _waiting = new();     // arrival order; per session only the first is shown (Pending)
+
+    sealed record Waiting(AgentPermission Request, AgentSession Session, TaskCompletionSource<PermissionDecision> Answer);
 
     /// <summary>Ordered: waiting for permission, working, waiting for input (and just started), done/error; stable within a group.</summary>
     public IReadOnlyList<AgentSession> Sessions => _sessions.OrderBy(s => Rank(s.State)).ToList();
@@ -103,6 +105,7 @@ public sealed class AgentHub
     /// <summary>
     /// Shows the request (session → WaitingPermission, <see cref="PermissionRaised"/>) and waits for <see cref="Resolve"/>.
     /// Timeout, cancel, the session stopping or ending → <see cref="PermissionDecision.Terminal"/>.
+    /// A second request of a session that already shows one waits its turn: it is shown (and raised) once the first is answered.
     /// </summary>
     public async Task<PermissionDecision> RequestPermissionAsync(AgentPermission p, TimeSpan timeout, CancellationToken ct)
     {
@@ -116,10 +119,8 @@ public sealed class AgentHub
         s.Cwd ??= p.Cwd;
         if (p.At > s.LastEventAt) s.LastEventAt = p.At;
         var answer = new TaskCompletionSource<PermissionDecision>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _waiting[p.RequestId] = (s, answer);
-        (s.Pending, s.State, s.Action) = (p, AgentState.WaitingPermission, p.Action);
-        Changed?.Invoke();
-        PermissionRaised?.Invoke(p);
+        _waiting.Add(new Waiting(p, s, answer));
+        if (s.Pending == null) Show(s, p);
 
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(timeout);
@@ -166,12 +167,21 @@ public sealed class AgentHub
 
     AgentSession? Find(AgentProvider provider, string id) => _sessions.Find(s => s.Provider == provider && s.Id == id);
 
+    void Show(AgentSession s, AgentPermission p)
+    {
+        (s.Pending, s.State, s.Action) = (p, AgentState.WaitingPermission, p.Action);
+        Changed?.Invoke();
+        PermissionRaised?.Invoke(p);
+    }
+
     void Finish(string requestId, PermissionDecision d)
     {
-        if (!_waiting.Remove(requestId, out var w)) return;
-        w.Answer.TrySetResult(d);
-        var s = w.Session;
-        if (s.Pending?.RequestId != requestId) return;
+        int i = _waiting.FindIndex(w => w.Request.RequestId == requestId);
+        if (i < 0) return;
+        var (_, s, answer) = _waiting[i];
+        _waiting.RemoveAt(i);
+        answer.TrySetResult(d);
+        if (s.Pending?.RequestId != requestId) return;   // a queued one ended: what is on screen stays
         s.Pending = null;
         if (s.State == AgentState.WaitingPermission && _sessions.Contains(s))
             s.State = d switch
@@ -180,15 +190,16 @@ public sealed class AgentHub
                 PermissionDecision.Deny => AgentState.Thinking,
                 _ => AgentState.WaitingPermission,   // Terminal: the agent now asks in its terminal
             };
-        Changed?.Invoke();
+        if (_waiting.Find(w => w.Session == s) is { } next) Show(s, next.Request);   // the next one of this session, freshly
+        else Changed?.Invoke();
     }
 
     /// <summary>Pending requests of a session that moved on are answered «Terminal» (no Changed — the caller raises it).</summary>
     void Release(AgentSession s)
     {
-        foreach (var (id, w) in _waiting.Where(p => p.Value.Session == s).ToList())
+        foreach (var w in _waiting.Where(w => w.Session == s).ToList())
         {
-            _waiting.Remove(id);
+            _waiting.Remove(w);
             w.Answer.TrySetResult(PermissionDecision.Terminal);
         }
         s.Pending = null;

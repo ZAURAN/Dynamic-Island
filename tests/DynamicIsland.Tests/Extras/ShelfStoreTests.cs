@@ -79,6 +79,23 @@ public sealed class ShelfStoreTests : IDisposable
     }
 
     [Fact]
+    public void PruneMissing_never_checks_network_paths_and_keeps_items_whose_folder_is_unreachable()
+    {
+        const string share = @"\\di-test.invalid\share\Отчёт.pdf";              // a share that does not answer
+        var noFolder = Path.Combine(_dir, "unplugged", "a.txt");                 // its folder is gone too: drive out, tree moved
+        var gone = Make("gone.txt");
+        File.Delete(gone);                                                       // folder here, file not: the only one dropped
+        var s = new ShelfStore(JsonPath);
+        s.Add([share, noFolder, gone]);
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Equal(1, s.PruneMissing());
+        Assert.True(sw.ElapsedMilliseconds < 500, $"took {sw.ElapsedMilliseconds} ms — the share was looked up");
+        Assert.Equal([share, noFolder], s.Items);
+        Assert.False(ShelfStore.IsGone(share));
+    }
+
+    [Fact]
     public void Folders_count_as_existing()
     {
         var s = new ShelfStore(JsonPath);

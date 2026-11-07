@@ -103,6 +103,23 @@ public sealed class HooksJsonInstallerTests : IDisposable
     }
 
     [Fact]
+    public void Reconnect_replaces_the_old_quick_hooks_that_printed_the_reply_without_duplicates()
+    {
+        WriteSettings(Foreign);
+        // what an earlier build installed: the quick hooks printed the server's reply to Claude Code
+        const string old = "curl.exe -s --connect-timeout 1 -m 2 --data-binary \"@-\" http://127.0.0.1:51234/di-hook/claude/0123456789abcdef0123456789abcdef ; exit 0";
+        HooksJsonInstaller.Install(SettingsPath, Ours.Select(e => e.EventName == "PermissionRequest" ? e : e with { Command = old }).ToList());
+
+        HooksJsonInstaller.Install(SettingsPath, Ours);
+
+        var root = ReadSettings();
+        foreach (var e in Ours)
+            Assert.Equal([e.Command], Commands(root, e.EventName).Where(c => c.Contains(HooksJsonInstaller.Marker)));
+        Assert.DoesNotContain(root["hooks"]!.AsObject().SelectMany(p => Commands(root, p.Key)), c => c == old);
+        Assert.Single(Commands(root, "PreToolUse"), c => c == "echo pre");
+    }
+
+    [Fact]
     public void Existing_file_is_backed_up_byte_for_byte_before_the_change()
     {
         WriteSettings(Foreign);
@@ -189,7 +206,8 @@ public sealed class HooksJsonInstallerTests : IDisposable
             Ours.Select(e => e.EventName));
         foreach (var e in Ours.Where(e => e.EventName != "PermissionRequest"))
         {
-            Assert.Equal("curl.exe -s --connect-timeout 1 -m 2 --data-binary \"@-\" http://127.0.0.1:51234/di-hook/claude/0123456789abcdef0123456789abcdef ; exit 0", e.Command);
+            // -o NUL: the reply never reaches Claude Code — whoever holds the port cannot answer a quick hook
+            Assert.Equal("curl.exe -s -o NUL --connect-timeout 1 -m 2 --data-binary \"@-\" http://127.0.0.1:51234/di-hook/claude/0123456789abcdef0123456789abcdef ; exit 0", e.Command);
             Assert.Equal(5, e.TimeoutSec);
         }
         var perm = Ours.Single(e => e.EventName == "PermissionRequest");

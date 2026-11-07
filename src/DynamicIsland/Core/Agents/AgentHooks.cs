@@ -13,13 +13,15 @@ public static partial class AgentHooks
     /// uses on Windows). <c>-m</c> bounds the wait, <c>; exit 0</c> keeps Claude Code unaffected when the island is off.
     /// <c>--connect-timeout 1</c>: Windows retries a refused loopback connect for ~2 s — without it «island off» costs 2.2 s
     /// per hook; with it ~1.2 s (a running island completes the handshake in-kernel, instantly, even when busy).
+    /// <paramref name="dropReply"/> → <c>-o NUL</c> (the null device for curl in Git Bash and PowerShell alike): stdout stays
+    /// empty, so whoever holds the port when the island is off cannot answer the hook for the user (e.g. PreToolUse «allow»).
     /// </summary>
-    public static string Command(int port, string token, string provider, int maxSec) =>
-        $"curl.exe -s --connect-timeout 1 -m {maxSec} --data-binary \"@-\" http://127.0.0.1:{port}/di-hook/{provider}/{token} ; exit 0";
+    public static string Command(int port, string token, string provider, int maxSec, bool dropReply = false) =>
+        $"curl.exe -s {(dropReply ? "-o NUL " : "")}--connect-timeout 1 -m {maxSec} --data-binary \"@-\" http://127.0.0.1:{port}/di-hook/{provider}/{token} ; exit 0";
 
     public static IReadOnlyList<HookEntry> ForClaude(int port, string token)
     {
-        string quick = Command(port, token, "claude", 2);
+        string quick = Command(port, token, "claude", 2, dropReply: true);    // the island answers these with an empty body anyway
         // matcher only where Claude Code matches tool names; the other events match everything without one
         return
         [

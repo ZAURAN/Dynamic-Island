@@ -48,6 +48,12 @@ public partial class App : Application
         try { paths.EnsureCreated(); } catch (Exception ex) { MessageBox.Show(ex.Message, "Dynamic Island"); Shutdown(1); return; }
         Log.Init(paths.LogsDir);
         InstallGlobalHandlers();
+        // the global handlers keep a running island alive; a half-built one must not live on without a window
+        GuardStartup(() => StartIsland(e, paths), () => _instance, Shutdown);
+    }
+
+    void StartIsland(StartupEventArgs e, AppPaths paths)
+    {
         Log.Info($"start pid={Environment.ProcessId} args=[{string.Join(' ', e.Args)}] data={paths.DataDir}");
         if (Args.Unknown.Count > 0) Log.Warn("unknown arguments ignored: " + string.Join(' ', Args.Unknown));
 
@@ -117,6 +123,18 @@ public partial class App : Application
         if (Args.Demo != null) DemoScenarios.Run(Args.Demo, ctx, features);
         else manager!.StartEnabled();
         if (Args.OpenSettings) Dispatcher.BeginInvoke(ctx.ShowSettings);
+    }
+
+    /// <summary>Runs the startup body; any exception → <c>Log.Error</c>, the single-instance mutex is released, exit code 1.</summary>
+    internal static void GuardStartup(Action start, Func<SingleInstance?> instance, Action<int> shutdown)
+    {
+        try { start(); }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "startup failed — exiting");
+            instance()?.Dispose();          // the next launch (next Windows sign-in) must not find a living mutex
+            shutdown(1);
+        }
     }
 
     /// <summary>A hidden PowerShell waits for this process to end, then starts it again — no mutex or port clash.</summary>

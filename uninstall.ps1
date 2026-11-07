@@ -3,6 +3,7 @@
   Удаляет Dynamic Island: останавливает остров, убирает хуки Claude Code и Codex, автозапуск, ярлык и папку программы.
 .DESCRIPTION
   Настройки (%APPDATA%\DynamicIsland) и логи (%LOCALAPPDATA%\DynamicIsland) остаются, пока не указан -Purge.
+  Удаляет только своё: папку, где лежит DynamicIsland.exe, и папку данных с settings.json острова. Иначе ничего не трогает.
 .PARAMETER Destination   откуда удалять (по умолчанию %LOCALAPPDATA%\Programs\DynamicIsland)
 .PARAMETER Purge         удалить ещё и настройки, полку и логи
 .PARAMETER RunKeyPath    раздел реестра с автозапуском (по умолчанию настоящий Run; нужен только для проверок)
@@ -26,6 +27,22 @@ param(
 $ErrorActionPreference = 'Stop'
 $Destination = [IO.Path]::GetFullPath($Destination)
 $exe = Join-Path $Destination 'DynamicIsland.exe'
+
+# 0. удалять только своё — до любого действия (--disconnect-all сам создаёт settings.json в -DataDir)
+function Test-IslandData($dir) {
+    $f = Join-Path $dir 'settings.json'
+    (Test-Path -LiteralPath $f -PathType Leaf) -and ((Get-Content -LiteralPath $f -Raw -Encoding UTF8) -match '"hookToken"')
+}
+function Stop-NotOurs($message) { Write-Host "$message Ничего не тронуто." -ForegroundColor Red; exit 1 }
+if ((Test-Path -LiteralPath $Destination) -and -not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+    Stop-NotOurs "В $Destination нет DynamicIsland.exe — это не папка программы."
+}
+if ($DataDir) {
+    $DataDir = [IO.Path]::GetFullPath($DataDir)
+    if ((Test-Path -LiteralPath $DataDir) -and -not (Test-IslandData $DataDir)) {
+        Stop-NotOurs "В $DataDir нет settings.json острова — это не папка данных программы."
+    }
+}
 
 # 1. остановить остров
 Get-Process -Name DynamicIsland -ErrorAction SilentlyContinue | Where-Object {
@@ -56,13 +73,15 @@ if ((Test-Path -LiteralPath $RunKeyPath) -and ($null -ne (Get-ItemProperty -Path
 if (Test-Path -LiteralPath $ShortcutPath) { Remove-Item -LiteralPath $ShortcutPath -Force; Write-Host 'Ярлык убран.' }
 
 # 4. папка программы
-if (Test-Path -LiteralPath $Destination) { Remove-Item -LiteralPath $Destination -Recurse -Force; Write-Host "Папка программы удалена: $Destination" }
+if (Test-Path -LiteralPath $exe -PathType Leaf) { Remove-Item -LiteralPath $Destination -Recurse -Force; Write-Host "Папка программы удалена: $Destination" }
 
 # 5. настройки и логи — только с -Purge
 if ($Purge) {
     $dirs = if ($DataDir) { @($DataDir) } else { @((Join-Path $env:APPDATA 'DynamicIsland'), (Join-Path $env:LOCALAPPDATA 'DynamicIsland')) }
     foreach ($d in $dirs) {
-        if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force; Write-Host "Удалено: $d" }
+        if (-not (Test-Path -LiteralPath $d)) { continue }
+        if ($DataDir -and -not (Test-IslandData $d)) { Write-Host "В $d нет settings.json острова — это не папка данных программы, оставляю." -ForegroundColor Yellow; continue }
+        Remove-Item -LiteralPath $d -Recurse -Force; Write-Host "Удалено: $d"
     }
 }
 else { Write-Host 'Настройки остались (чтобы стереть и их — запустите с -Purge).' }

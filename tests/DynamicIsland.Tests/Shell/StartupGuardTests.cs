@@ -36,6 +36,36 @@ public sealed class StartupGuardTests
     }
 
     [Fact]
+    public void A_failure_after_the_mutex_is_logged_frees_the_mutex_and_exits_with_1()
+    {
+        // before: the exception went to DispatcherUnhandledException (Handled), the process lived on without a window
+        // and kept the mutex — every later launch saw «another instance» and quit
+        var dir = Path.Combine(Path.GetTempPath(), "di-startup-" + Guid.NewGuid().ToString("N"));
+        var name = SingleInstance.NameFor(dir);
+        Log.Init(Path.Combine(dir, "logs"));
+        try
+        {
+            SingleInstance? instance = null;
+            var exits = new List<int>();
+            App.GuardStartup(() =>
+            {
+                instance = new SingleInstance();
+                Assert.True(instance.TryAcquire(name));
+                throw new InvalidOperationException("window creation failed");
+            }, () => instance, exits.Add);
+
+            Assert.Equal([1], exits);
+            Assert.Contains("window creation failed", File.ReadAllText(Path.Combine(dir, "logs", "island.log")));
+            bool free = false;
+            var other = new Thread(() => { using var next = new SingleInstance(); free = next.TryAcquire(name); });   // the next launch
+            other.Start();
+            other.Join();
+            Assert.True(free, "the mutex is still held");
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }      // later log lines then go nowhere (Log never throws)
+    }
+
+    [Fact]
     public void The_real_Run_key_never_points_at_a_test_host()
     {
         // Read-only look at the user's real key: a leak from any test run would show up here.

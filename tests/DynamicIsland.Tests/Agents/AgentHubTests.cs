@@ -89,6 +89,45 @@ public sealed class AgentHubTests
     }
 
     [Fact]
+    public async Task A_second_request_of_the_same_session_waits_and_shows_only_after_the_first_is_answered()
+    {
+        // parallel subagents of one Claude Code session: B arrives while A is on screen
+        Send("a", AgentEventKind.ToolStarted, 1);
+        var raised = new List<string>();
+        _hub.PermissionRaised += p => raised.Add(p.RequestId);
+
+        var a = _hub.RequestPermissionAsync(Permission("a", "rA"), TimeSpan.FromMinutes(1), CancellationToken.None);
+        var b = _hub.RequestPermissionAsync(Permission("a", "rB") with { Action = "Правит B.cs" }, TimeSpan.FromMinutes(1), CancellationToken.None);
+        Assert.Equal("rA", Only.Pending?.RequestId);                  // B never replaces what the user is reading
+        Assert.Equal("Запускает npm test", Only.Action);
+        Assert.Equal(["rA"], raised);
+
+        _hub.Resolve("rA", PermissionDecision.Allow);
+        Assert.Equal(PermissionDecision.Allow, await a.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(b.IsCompleted);
+        Assert.Equal("rB", Only.Pending?.RequestId);                  // now B, raised anew: its own peek and its own 0.4 s
+        Assert.Equal((AgentState.WaitingPermission, "Правит B.cs"), (Only.State, Only.Action));
+        Assert.Equal(["rA", "rB"], raised);
+
+        _hub.Resolve("rB", PermissionDecision.Deny);
+        Assert.Equal(PermissionDecision.Deny, await b.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Null(Only.Pending);
+    }
+
+    [Fact]
+    public async Task A_queued_request_that_times_out_goes_to_the_terminal_without_touching_the_shown_one()
+    {
+        var a = _hub.RequestPermissionAsync(Permission("a", "rA"), TimeSpan.FromMinutes(1), CancellationToken.None);
+        var b = _hub.RequestPermissionAsync(Permission("a", "rB"), TimeSpan.FromMilliseconds(80), CancellationToken.None);
+        Assert.Equal(PermissionDecision.Terminal, await b.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal("rA", Only.Pending?.RequestId);
+
+        _hub.Resolve("rA", PermissionDecision.Allow);
+        Assert.Equal(PermissionDecision.Allow, await a.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Null(Only.Pending);                                     // B is gone, nothing to show
+    }
+
+    [Fact]
     public async Task Permission_falls_back_to_terminal_on_timeout()
     {
         var task = _hub.RequestPermissionAsync(Permission("a"), TimeSpan.FromMilliseconds(80), CancellationToken.None);

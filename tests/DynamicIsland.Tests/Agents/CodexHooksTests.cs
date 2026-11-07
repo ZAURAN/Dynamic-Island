@@ -148,10 +148,21 @@ public sealed class CodexHooksTests : IDisposable
         }
     }
 
-    static async Task<(int Exit, string Stdout)> Run(string shell, string command, string stdin)
+    /// <summary>Git Bash — the shell Claude Code runs hooks in on Windows when Git is installed (else PowerShell); null if absent.</summary>
+    internal static string? GitBash() =>
+        new[] { Environment.GetEnvironmentVariable("CLAUDE_CODE_GIT_BASH_PATH"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Git", "bin", "bash.exe") }
+            .FirstOrDefault(p => !string.IsNullOrEmpty(p) && File.Exists(p));
+
+    internal static async Task<(int Exit, string Stdout)> Run(string shell, string command, string stdin)
     {
         var psi = new ProcessStartInfo { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
-        if (shell == "powershell")
+        if (shell == "bash")
+        {
+            psi.FileName = GitBash() ?? throw new InvalidOperationException("Git Bash not found");
+            foreach (var a in new[] { "-c", command }) psi.ArgumentList.Add(a);
+        }
+        else if (shell == "powershell")
         {
             psi.FileName = "powershell.exe";
             foreach (var a in new[] { "-NoProfile", "-Command", command }) psi.ArgumentList.Add(a);   // MSVC quoting, like Rust's Command::arg
@@ -171,7 +182,7 @@ public sealed class CodexHooksTests : IDisposable
     }
 
     /// <summary>Minimal HTTP/1.1: one request, returns (path, body as UTF-8), answers <paramref name="answer"/>.</summary>
-    static async Task<(string Path, string Body)> ServeOnce(TcpListener listener, string answer)
+    internal static async Task<(string Path, string Body)> ServeOnce(TcpListener listener, string answer)
     {
         using var client = await listener.AcceptTcpClientAsync();
         var stream = client.GetStream();

@@ -61,17 +61,52 @@ public sealed class ShelfFeatureTests : IDisposable
         Assert.Equal(f.ViewModel.Items, new ShelfStore(Path.Combine(_dir, "shelf.json")).Items);
     }
 
+    /// <summary>Runs this thread's dispatcher (where the feature marshals its results) until <paramref name="done"/>.</summary>
+    static void PumpUntil(Func<bool> done)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (!done() && sw.Elapsed < TimeSpan.FromSeconds(10))
+        {
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
+            Thread.Sleep(5);
+        }
+    }
+
     [Fact]
     public void Missing_files_are_dropped_from_the_shelf_when_it_starts()
     {
         var real = Path.Combine(_dir, "real.txt");
         File.WriteAllText(real, "x");
-        new ShelfStore(Path.Combine(_dir, "shelf.json")).Add([real, "C:\\definitely\\gone.txt"]);
+        var gone = Path.Combine(_dir, "gone.txt");                      // its folder is here, the file is not
+        new ShelfStore(Path.Combine(_dir, "shelf.json")).Add([real, gone]);
 
         var f = new ShelfFeature(Ctx());
         f.Start();
+        PumpUntil(() => f.ViewModel.Items.Count == 1);
 
         Assert.Equal([real], f.ViewModel.Items);
+    }
+
+    [Fact]
+    public void A_hanging_existence_check_blocks_neither_start_nor_a_click()
+    {
+        // a share that stopped answering: each check sits in the network timeout
+        var item = Path.Combine(_dir, "gone.txt");
+        var shelfJson = Path.Combine(_dir, "shelf.json");
+        new ShelfStore(shelfJson).Add([item]);
+        using var network = new ManualResetEventSlim();
+        var f = new ShelfFeature(Ctx()) { IsGone = _ => { network.Wait(TimeSpan.FromSeconds(3)); return true; } };   // true: nothing is ever opened
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        f.Start();
+        var click = f.Open(item);
+        Assert.True(sw.ElapsedMilliseconds < 1000, $"the UI thread waited {sw.ElapsedMilliseconds} ms");
+        Assert.Equal([item], f.ViewModel.Items);                       // shown as is while the check runs
+
+        network.Set();
+        PumpUntil(() => f.ViewModel.Items.Count == 0 && click.IsCompleted);
+        Assert.Empty(f.ViewModel.Items);
+        Assert.Empty(new ShelfStore(shelfJson).Items);
     }
 
     [Fact]
