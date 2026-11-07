@@ -1,8 +1,8 @@
 # 07 — Трей, настройки в стиле Apple, автозапуск, первый запуск
 
-**Требования:** R13, R15i, R15i.1, R15i.2, R01.1, R14i.1, R18i, R05, R05.5, R06.1, R08.1, A09
+**Требования:** R13, R15i, R15i.1, R15i.2, R01.1, R14i.1, R18i, R05, R05.5, R06.1, R08.1, A09, D01
 **Зависит от:** 03, 04, 05
-**Зона:** `src/DynamicIsland/UI/Settings/` · `src/DynamicIsland/Platform/TrayIcon.cs` · `src/DynamicIsland/Platform/AutostartService.cs` · `src/DynamicIsland/Features/Onboarding/` · `src/DynamicIsland/App.xaml.cs` (только подключение трея, настроек, первого запуска) · `tests/DynamicIsland.Tests/Shell/`
+**Зона:** `src/DynamicIsland/UI/Settings/` · `src/DynamicIsland/Features/Chat/ChatModule.cs` (только выбор горячей клавиши) · `src/DynamicIsland/Platform/TrayIcon.cs` · `src/DynamicIsland/Platform/AutostartService.cs` · `src/DynamicIsland/Features/Onboarding/` · `src/DynamicIsland/App.xaml.cs` (только подключение трея, настроек, первого запуска) · `tests/DynamicIsland.Tests/Shell/`
 **Волна:** 4
 **Ревью:** нет
 **Модель:** обычная
@@ -28,4 +28,5 @@
 - [ ] Окно настроек: все пункты из «Что должно заработать», iOS-переключатели, секции-карточки; тема следует `AppsUseLightTheme`; изменения сохраняются через `SettingsStore` и применяются без перезапуска (вид в простое, монитор, прятать в полноэкранных, вишки, горячая клавиша, ответы на разрешения)
 - [ ] Кнопки «Подключить / Отключить» Claude Code и Codex вызывают установщики из 03/04 по путям `AppPaths` (в проверке — с `--claude-settings`/`--codex-home` во временную папку); ошибка битого конфига показывается текстом в настройках; для Codex — подсказка про `/hooks`; при смене `HookPort` подключённые хуки переустанавливаются
 - [ ] Повторный запуск программы открывает настройки первого экземпляра (через маршрут `show-settings`) и выходит
+- [ ] Горячая клавиша чата (D01): `Ctrl+Alt+Space` занята → автоматически первая свободная из `Ctrl+Shift+Space`, `Alt+Shift+Space`, `Ctrl+Alt+I`; в настройках видно активное сочетание, выбор из списка и выключение; выбор сохраняется (поле в `AppSettings` — добавь и опиши в INTERFACES)
 - [ ] Скриншоты окна настроек в светлой и тёмной теме просмотрены; стиль соответствует «Дизайну»

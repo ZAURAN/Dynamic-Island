@@ -329,7 +329,7 @@ public static class HooksJsonInstaller {          // works for Claude settings.j
 public static class AgentHooks {
     public static IReadOnlyList<HookEntry> ForClaude(int port, string token);
     // events: SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Notification, Stop, SessionEnd → command
-    //   `curl.exe -s -m 2 --data-binary "@-" http://127.0.0.1:<port>/di-hook/claude/<token> ; exit 0`, timeout 5;
+    //   `curl.exe -s --connect-timeout 1 -m 2 --data-binary "@-" http://127.0.0.1:<port>/di-hook/claude/<token> ; exit 0`, timeout 5;  // D02 (таск 03): без --connect-timeout отказ соединения на Windows 2.2 s, с ним 1.2–1.4 s
     // PermissionRequest → same with -m <300+20>, timeout 330.
     public static IReadOnlyList<HookEntry> ForCodex(int port, string token);
     // only PermissionRequest (activity comes from rollout files), command/commandWindows per Codex' Windows shell (verify in codex source), timeout 330.
@@ -404,3 +404,64 @@ PrivacyService  : event Action<bool micInUse, bool camInUse, string? appName>? C
 - `HookServer` — real loopback HTTP from the test: event → 200 empty; PermissionRequest resolved by test → JSON body; wrong token → 403.
 - `SettingsStore`, `ShelfStore`, `TimerModel`, `ColorExtractor`, `MediaSnapshot.EstimatedPosition` — pure/temp files.
 - Visual: `tools\shot.ps1` + `--demo` scenarios: `idle`, `sliver`, `media`, `media-peek`, `media-expanded`, `agents`, `permission`, `done`, `chat`, `timer`, `timer-done`, `shelf`, `volume`, `battery`, `layout`, `privacy`, `bubble`, `onboarding`, `tour` (cycles all, 3 s each).
+
+## Построено тасками
+
+### T01 — каркас (добавления сверх контракта, все сигнатуры контракта без изменений)
+
+- `IslandLayout.HiddenSize`; `PeekQueue.IsEmpty`; чистый `Core/Island/HoverDwell` (логика задержек наведения 120/350 мс).
+- `FeatureToggles.IsEnabled(ActivityKind)`; `FeatureManager(FeatureContext ctx, Assembly assembly)` (сборка для поиска модулей — для тестов); `SettingsStore.FilePath`.
+- `FeatureContext(ActivityHub hub, AppPaths paths, SettingsStore store, AppSettings settings, Dispatcher ui, bool isDemo, AppArgs args)`, свойство `Args`. Контекст подписан на `store.Changed` первым — `ctx.Settings()` в `Start`/`Stop` и любых обработчиках уже отдаёт сохранённые настройки. Поля настроек в App нет.
+- `IslandWindow.RequestLayout()` — фича вызывает `ctx.Island?.RequestLayout()` после смены `CompactContentWidth`/`ExpandedPageHeight`: форма пружинит к новому размеру, показанный слой берёт новые размеры.
+- `IFeatureModule.HandleCommandLine(FeatureContext ctx)` — метод по умолчанию (пустой). FeatureManager вызывает его у всех модулей по `Order` до любого `Create`, независимо от переключателей; флаги читать из `ctx.Args`; сервисы в нём не запускать. `--connect-claude`/`--connect-codex` — обработай в хуке, дальше `Create`/`Start` как обычно. `--disconnect-all` — App создаёт FeatureManager до мьютекса, вызываются только хуки, фичи не создаются, App выходит с 0. **App.xaml.cs таскам 03/04 править не нужно.**
+- `IslandWindow`: `Monitor`, `Visual`, `PlayIntro()`, `PagePadding`, `TabStripHeight`, `PageWidth` — фичи берут размеры страницы отсюда.
+- `ForegroundWatcher(IntPtr islandHwnd)`, `ReassertTopmost()`.
+- Аргументы командной строки — `App.Args` / `ctx.Args` (тип `AppArgs`); `--connect-*` и `--disconnect-all` выполняют модули через `HandleCommandLine`.
+- `AppPaths` принимает переопределения путей в конструкторе; `Log.Info/Warn/Error` имеют перегрузки с `Exception?`.
+- Рендер: `RenderMode.SoftwareOnly` (аппаратный давал 162 МБ при пределе 150 МБ). Цена — анимации дороже по CPU; не переключать без замера.
+- Общие контролы: `UI/Controls/*` (IconButton, SegmentedControl, ToggleSwitch, ProgressBarSlim, ProgressRing), тема — `UI/Theme.xaml`, пружины в UI — `UI/SpringDriver`.
+- Демо: `Demo/DemoScenarios` маршрутизирует `--demo <scenario>` во все фичи через `ApplyDemo`; `Demo/ShapeDemoFeature` — заглушка только для демо (`shape-*`, `bubble`). `tour` — за таском 08.
+
+### T02 — музыка
+
+- `MediaService(Dispatcher ui)`; `MediaTrack` / `MediaSessionInfo` / `MediaSnapshot` живут в `DynamicIsland.Platform` (не Core — из-за `BitmapSource`); `MediaService.Accent(BitmapSource)`.
+- `AudioService(Dispatcher ui)` — `Start`/`Stop` со счётчиком ссылок; общий экземпляр: `ctx.Services.Get(() => new AudioService(ctx.Ui))`.
+- `ColorExtractor.Neutral`; `AppNames.Friendly` (неизвестное → имя exe/пакета, пустое → «Плеер»).
+- `MediaModule` Order 10 (Media, «Музыка», глиф U+EC4F); `VolumeModule` Order 100 (Volume, без страницы и присутствия).
+- Ключи всплытий: `"media"` (3 s, приоритет 60), `"volume"` (1.5 s, приоритет 80); `Payload = null`, виды живые; `record VolumeLevel(float Level, bool Muted)`.
+
+### T05 — чат
+
+- `ChatEvent`-ы как в контракте; `ClaudeStreamParser.Parse`, `CodexStreamParser.Parse`.
+- `ChatRunner.RunAsync(provider, prompt, resumeSessionId, onEvent, ct)`, `IsAvailable`, `InstallHint`.
+- Флаги Claude (сверены): `-p --output-format stream-json --verbose --include-partial-messages --tools "" --settings <файл с disableAllHooks> --strict-mcp-config --disable-slash-commands [--resume <id>]`.
+- Флаги Codex: `exec --json --skip-git-repo-check -s read-only --disable hooks -C <dir> -`; `exec resume <id>` не принимает `-s`/`-C` → `-c sandbox_mode=read-only`, рабочая папка — cwd процесса.
+- `CliLocator.Find/Build`: `.cmd` через `cmd.exe /d /s /c` только с фиксированными аргументами; аргументы с `"`, `%`, переводом строки отклоняются.
+- `HotkeyService.Register / Unregister / IsTaken` — общий через `ctx.Services`. **D01:** `Ctrl+Alt+Space` на этой машине занят Claude Desktop (ошибка 1409) — нужны запасные сочетания (таск 07).
+- `ChatModule`: Order 30, демо `chat`.
+- Известно: у `UI/Controls/SegmentedControl` квадратный фон (обойдено Clip в чате) — для таска 08.
+
+### T06 — вишки
+
+- `DynamicIsland.Core.Countdown.TimerModel(Func<DateTimeOffset> now)`: `Duration { get; private set; }`, `Remaining`, `IsRunning`, `IsFinished`, `Start / Pause / Resume / Reset / Add` (клэмп ≥ 0).
+- `DynamicIsland.Core.Shelf.ShelfStore(string path)`: `Items`, `Add / Remove / Clear / PruneMissing`; без дублей, новые сверху, максимум 24.
+- `Platform.PowerService(Dispatcher)`: `HasBattery`, `Percent`, `IsCharging`, `event Changed(int, bool)`, `Start / Stop`.
+- `Platform.KeyboardService(Dispatcher)`: `LayoutChanged(string, string)`, `CapsLockChanged(bool)`, `Start / Stop`, статический `DescribeLayout(int)`.
+- `Platform.PrivacyService(Dispatcher)`: `Changed(bool mic, bool cam, string? app)`, `Start / Stop`, статические `Read`, `FindActive`, `AppNameFromKey`.
+- Модули: `Features.TimerHud.TimerModule` (Order 40), `Features.Shelf.ShelfModule` (50), `Features.Battery.BatteryModule` (100), `Features.KeyboardHud.KeyboardModule` (101), `Features.Privacy.PrivacyModule` (102).
+- **Пространства имён не называй как тип WPF/BCL** (`Keyboard`, `Timer`…): соседний код перестаёт видеть тип. Поэтому `Core.Countdown`, `Features.TimerHud`, `Features.KeyboardHud` при папках `Core/Timer`, `Features/Timer`, `Features/Keyboard`.
+- Демо: `timer`, `timer-done`, `timer-expanded`, `shelf`, `shelf-drop`, `battery`, `battery-low`, `battery-critical`, `layout`, `layout-caps`, `privacy`.
+- `IslandWindow`: повторное всплытие держит отступы 18/10, как первое.
+- Тесты сборки идут последовательно: `[assembly: CollectionBehavior(DisableTestParallelization = true)]` в `tests/.../Extras/SequentialTests.cs`.
+
+### T03 — Claude Code
+
+- Сигнатуры контракта сохранены. Добавлено: `HookServer.CanShowPermission`, `HookServer.Port`, `HookServer.Stop`; `AgentHub.IsWorking`; `HooksConfigException` (русский текст); `HookEntry.CommandWindows` → поле `commandWindows` (для Codex).
+- `AgentHooks` — partial: `Command(port, token, provider, maxSec)`, константы 320/330 s. Команда хука — с `--connect-timeout 1` (D02).
+- `AgentsModule`: публичные статические `ConnectClaude`, `DisconnectClaude`, `Port`; partial `OnCommandLine` / `OnCreated` — точки для таска 04 (Codex).
+- `HookServer`: ожидание PermissionRequest ограничено `ApprovalTimeoutSec + 3 s` вне Dispatcher; по пределу — 200 с пустым телом (терминал), остров показывает «ждёт в терминале».
+- `Features.Agents.FullClick`: «Разрешить» срабатывает только на нажатие и отпускание на самой кнопке, нажатие не раньше 0.4 s после её появления. Всплытие раскрывает остров по нажатию, поэтому ответ из всплытия — второй клик на странице.
+- Остров сам разрешений не даёт: только клик пользователя, иначе «терминал» (таймаут, отключение, скрытый остров).
+- Демо: `agents`, `agents-compact`, `permission`, `permission-expanded`, `done`.
+- «Остров виден» — эвристика (`IsVisible` + `Visual.Mode`): у `IslandWindow` нет публичного флага скрытия.
+

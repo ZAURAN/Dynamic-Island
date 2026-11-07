@@ -11,9 +11,9 @@ window.STATE =
   "memoryFile": "AGENTS.md",
   "memoryOwner": "autopilot",
   "skillDir": "C:/Users/ganba/.claude/skills/autopilot",
-  "baseCommit": null,
+  "baseCommit": "3382c80",
   "startedAt": "2026-11-07T20:29:56+02:00",
-  "updatedAt": "2026-11-07T20:48:13+02:00",
+  "updatedAt": "2026-11-07T22:50:13+02:00",
   "finishedAt": null,
   "stages": [
     {
@@ -43,12 +43,14 @@ window.STATE =
     },
     {
       "id": "plan",
-      "status": "active",
-      "startedAt": "2026-11-07T20:44:41+02:00"
+      "status": "done",
+      "startedAt": "2026-11-07T20:44:41+02:00",
+      "finishedAt": "2026-11-07T20:48:47+02:00"
     },
     {
       "id": "build",
-      "status": "pending"
+      "status": "active",
+      "startedAt": "2026-11-07T20:48:47+02:00"
     },
     {
       "id": "review",
@@ -61,8 +63,8 @@ window.STATE =
   ],
   "requirements": {
     "total": 18,
-    "done": 0,
-    "inTicket": 18,
+    "done": 5,
+    "inTicket": 13,
     "inSpec": 0,
     "placeholder": 0,
     "deferred": 0,
@@ -99,9 +101,20 @@ window.STATE =
       ],
       "review": "да — фундамент",
       "model": "сильная",
-      "status": "pending",
+      "status": "done",
+      "startedAt": "2026-11-07T20:49:13+02:00",
+      "finishedAt": "2026-11-07T21:51:03+02:00",
       "retries": 0,
-      "repairs": 0
+      "repairs": 2,
+      "repairFindings": [
+        "пересчёт размеров фичи доходит до острова; --disconnect-all выполним модулями без правки App.xaml.cs; фичи видят свежие настройки в Start/Stop",
+        "RequestLayout во время перехода до свапа: слой после свапа получает Visual.Size"
+      ],
+      "tests": {
+        "passed": 48,
+        "failed": 0
+      },
+      "commit": "5da742f"
     },
     {
       "id": "02",
@@ -131,9 +144,16 @@ window.STATE =
       ],
       "review": "нет",
       "model": "сильная",
-      "status": "pending",
+      "status": "done",
+      "startedAt": "2026-11-07T21:51:04+02:00",
+      "finishedAt": "2026-11-07T22:26:03+02:00",
       "retries": 0,
-      "repairs": 0
+      "repairs": 0,
+      "tests": {
+        "passed": 75,
+        "failed": 0
+      },
+      "commit": "ef654ed"
     },
     {
       "id": "03",
@@ -163,9 +183,19 @@ window.STATE =
       ],
       "review": "да — правит чужой конфиг пользователя (`~/.claude/settings.json`) и решает разрешения агента",
       "model": "сильная",
-      "status": "pending",
+      "status": "done",
+      "startedAt": "2026-11-07T21:51:04+02:00",
+      "finishedAt": "2026-11-07T22:49:20+02:00",
       "retries": 0,
-      "repairs": 0
+      "repairs": 1,
+      "repairFindings": [
+        "Разрешить — только полный клик по кнопке, не раньше 0.4 s; ответ на PermissionRequest не позже таймаута + 5 s даже при зависшем Dispatcher"
+      ],
+      "tests": {
+        "passed": 260,
+        "failed": 0
+      },
+      "commit": "96e6d73"
     },
     {
       "id": "04",
@@ -187,9 +217,10 @@ window.STATE =
       ],
       "review": "нет",
       "model": "сильная",
-      "status": "pending",
+      "status": "in-progress",
       "retries": 0,
-      "repairs": 0
+      "repairs": 0,
+      "startedAt": "2026-11-07T22:50:13+02:00"
     },
     {
       "id": "05",
@@ -217,9 +248,16 @@ window.STATE =
       ],
       "review": "нет",
       "model": "сильная",
-      "status": "pending",
+      "status": "done",
+      "startedAt": "2026-11-07T21:51:04+02:00",
+      "finishedAt": "2026-11-07T22:29:40+02:00",
       "retries": 0,
-      "repairs": 0
+      "repairs": 0,
+      "tests": {
+        "passed": 127,
+        "failed": 0
+      },
+      "commit": "de225ec"
     },
     {
       "id": "06",
@@ -252,9 +290,19 @@ window.STATE =
       ],
       "review": "нет",
       "model": "обычная",
-      "status": "pending",
+      "status": "done",
+      "startedAt": "2026-11-07T22:24:29+02:00",
+      "finishedAt": "2026-11-07T22:44:58+02:00",
       "retries": 0,
-      "repairs": 0
+      "repairs": 1,
+      "repairFindings": [
+        "master не собирается: пространство имён DynamicIsland.Features.Keyboard затеняет System.Windows.Input.Keyboard в ChatPage.cs"
+      ],
+      "tests": {
+        "passed": 173,
+        "failed": 0
+      },
+      "commit": "2ddc00e"
     },
     {
       "id": "07",
@@ -271,7 +319,8 @@ window.STATE =
         "R05.5",
         "R06.1",
         "R08.1",
-        "A09"
+        "A09",
+        "D01"
       ],
       "blockedBy": [
         "03",
@@ -281,6 +330,7 @@ window.STATE =
       "wave": 4,
       "zone": [
         "src/DynamicIsland/UI/Settings/",
+        "src/DynamicIsland/Features/Chat/ChatModule.cs",
         "src/DynamicIsland/Platform/TrayIcon.cs",
         "src/DynamicIsland/Platform/AutostartService.cs",
         "src/DynamicIsland/Features/Onboarding/",
@@ -330,7 +380,10 @@ window.STATE =
       "repairs": 0
     }
   ],
-  "tests": null,
+  "tests": {
+    "passed": 260,
+    "failed": 0
+  },
   "debt": {
     "placeholders": [],
     "assumptions": [
@@ -345,7 +398,11 @@ window.STATE =
     ],
     "emptyEnv": []
   },
-  "additions": [],
+  "additions": [
+    "HUD громкости — ради R08",
+    "Горячая клавиша чата — ради R04",
+    "Демо-сцены вишек сверх списка (timer-expanded, shelf-drop, battery-low/critical, layout-caps) — ради R08"
+  ],
   "coverage": {
     "found": 2,
     "fixed": 1,
@@ -354,7 +411,30 @@ window.STATE =
       "R04 — «с ии» понято как чат с Claude/Codex + живая активность агентов; отдельных ИИ-функций внутри острова нет (ASSUMPTION)"
     ]
   },
-  "concerns": [],
+  "concerns": [
+    "App.xaml.cs:37-98 — сбой OnStartup глотается, процесс без окна держит мьютекс (нужен Shutdown(1))",
+    "UI/Composition/FeatureComposition.cs:142-148 — Stop фичи не снимает её Sticky-всплытия",
+    "Demo/DemoScenarios.cs:26-27 — idle/sliver/bubble всегда на заглушках, не на реальных фичах (замер R16i, bubble в 08)",
+    "UI/IslandShapeGeometry.cs:65-66 — у тонкой полоски плечи 2.5 DIP вместо 8",
+    "tests/DynamicIsland.Tests/IslandWindowLayoutTests.cs — ContentHeight опирается на приватное дерево окна (Children[1], OfType<Border>)",
+    "App.xaml.cs — --connect-* во втором экземпляре (мьютекс занят) молча не выполняется",
+    "Features/Media — MediaPaused (компакт на паузе до 5 мин) включается только если трек играл при этой работе острова",
+    "Features/Media — не проверены вживую: смена трека медиа-клавишей, смена устройства вывода, реальный сон, клик по чипу сессии",
+    "UI/Controls/SegmentedControl — квадратный фон (в чате обойдено Clip)",
+    "Features/Chat — пустой чат тянется до 200 DIP, лишнее место внизу",
+    "Features/Chat — нажатие горячей клавиши на экране не проверено (запрет ввода)",
+    "Core/Hooks/HooksJsonInstaller — повторённый ключ в settings.json даёт ArgumentException вместо HooksConfigException; --connect-claude/--disconnect-all/IsInstalled падают",
+    "Core/Agents/HookPayloadMapper:50 — комментарий обещает ASCII-тело Deny, в литерале кириллица",
+    "Core/Agents/AgentHooks — пока остров выключен, порт 47823 может занять чужой локальный процесс и ответить allow на PermissionRequest (решение уровня ветки)",
+    "Features/Timer — по окончании таймера вздрагивает и светится только всплытие, сама форма острова нет (нужна правка IslandWindow, для таска 08)",
+    "Features/* (таск 06) — снимки shot.ps1 не сняты: у пользователя полноэкранная игра; сцены отрисованы вне экрана через RenderTargetBitmap — переснять в приёмке",
+    "Features/Keyboard, Timer, Shelf — вживую не проверены смена раскладки, Caps Lock, звук таймера, перетаскивание из Проводника",
+    "tests — тесты всей сборки идут последовательно (DisableTestParallelization) из-за гонки на new App()",
+    "Features/Agents — безопасность: если в одной сессии запрос B сменит A, минуя null (два одновременных PermissionRequest с одним session_id), кнопки остаются и 0.4 s не перезапускается — клик для A разрешит B (AgentsFeature.cs:248,393,441; AgentHub.cs:119)",
+    "Features/Agents — во всплытии «Разрешить» сначала раскрывает остров, ответ — второй клик (IslandWindow.OnIslandPressed)",
+    "Features/Agents — Allow/Deny с живым агентом не проверены, только loopback-тест",
+    "Features/Agents — клик в окне между ответом по таймеру и Finish может показать «Работает» (косметика)"
+  ],
   "blind": null,
   "beats": [
     "2026-11-07T20:29:56+02:00",
@@ -368,9 +448,41 @@ window.STATE =
     "2026-11-07T20:44:41+02:00",
     "2026-11-07T20:48:07+02:00",
     "2026-11-07T20:48:10+02:00",
-    "2026-11-07T20:48:13+02:00"
+    "2026-11-07T20:48:13+02:00",
+    "2026-11-07T20:48:44+02:00",
+    "2026-11-07T20:48:47+02:00",
+    "2026-11-07T20:49:13+02:00",
+    "2026-11-07T21:31:54+02:00",
+    "2026-11-07T21:38:29+02:00",
+    "2026-11-07T21:38:31+02:00",
+    "2026-11-07T21:48:52+02:00",
+    "2026-11-07T21:48:53+02:00",
+    "2026-11-07T21:51:03+02:00",
+    "2026-11-07T21:51:04+02:00",
+    "2026-11-07T22:24:29+02:00",
+    "2026-11-07T22:24:30+02:00",
+    "2026-11-07T22:26:03+02:00",
+    "2026-11-07T22:26:04+02:00",
+    "2026-11-07T22:26:05+02:00",
+    "2026-11-07T22:26:06+02:00",
+    "2026-11-07T22:29:40+02:00",
+    "2026-11-07T22:29:41+02:00",
+    "2026-11-07T22:29:43+02:00",
+    "2026-11-07T22:29:44+02:00",
+    "2026-11-07T22:29:45+02:00",
+    "2026-11-07T22:31:07+02:00",
+    "2026-11-07T22:33:00+02:00",
+    "2026-11-07T22:33:01+02:00",
+    "2026-11-07T22:43:20+02:00",
+    "2026-11-07T22:43:35+02:00",
+    "2026-11-07T22:44:58+02:00",
+    "2026-11-07T22:44:59+02:00",
+    "2026-11-07T22:49:20+02:00",
+    "2026-11-07T22:49:21+02:00",
+    "2026-11-07T22:49:22+02:00",
+    "2026-11-07T22:50:13+02:00"
   ],
-  "rev": 13,
+  "rev": 46,
   "waiting": null,
   "waits": [],
   "log": [
@@ -448,6 +560,247 @@ window.STATE =
       "g": "G3",
       "ok": true,
       "problems": 0
+    },
+    {
+      "t": "2026-11-07T20:48:47+02:00",
+      "k": "stage",
+      "id": "build",
+      "act": "start"
+    },
+    {
+      "t": "2026-11-07T20:49:13+02:00",
+      "k": "ticket",
+      "ids": [
+        "01"
+      ],
+      "act": "start"
+    },
+    {
+      "t": "2026-11-07T21:31:54+02:00",
+      "k": "ticket",
+      "ids": [
+        "01"
+      ],
+      "act": "review"
+    },
+    {
+      "t": "2026-11-07T21:38:29+02:00",
+      "k": "ticket",
+      "ids": [
+        "01"
+      ],
+      "act": "repair",
+      "note": "пересчёт размеров фичи доходит до острова; --disconnect-all выполним модулями без правки App.xaml.cs; фичи видят свежие настройки в Start/Stop"
+    },
+    {
+      "t": "2026-11-07T21:38:31+02:00",
+      "k": "add",
+      "key": "concerns",
+      "n": 4
+    },
+    {
+      "t": "2026-11-07T21:48:52+02:00",
+      "k": "ticket",
+      "ids": [
+        "01"
+      ],
+      "act": "repair",
+      "note": "RequestLayout во время перехода до свапа: слой после свапа получает Visual.Size"
+    },
+    {
+      "t": "2026-11-07T21:48:53+02:00",
+      "k": "add",
+      "key": "concerns",
+      "n": 2
+    },
+    {
+      "t": "2026-11-07T21:51:03+02:00",
+      "k": "ticket",
+      "ids": [
+        "01"
+      ],
+      "act": "done",
+      "tests": {
+        "passed": 48,
+        "failed": 0
+      }
+    },
+    {
+      "t": "2026-11-07T21:51:04+02:00",
+      "k": "ticket",
+      "ids": [
+        "02",
+        "03",
+        "05"
+      ],
+      "act": "start"
+    },
+    {
+      "t": "2026-11-07T22:24:29+02:00",
+      "k": "ticket",
+      "ids": [
+        "06"
+      ],
+      "act": "start"
+    },
+    {
+      "t": "2026-11-07T22:24:30+02:00",
+      "k": "add",
+      "key": "report",
+      "n": 1
+    },
+    {
+      "t": "2026-11-07T22:26:03+02:00",
+      "k": "ticket",
+      "ids": [
+        "02"
+      ],
+      "act": "done",
+      "tests": {
+        "passed": 75,
+        "failed": 0
+      }
+    },
+    {
+      "t": "2026-11-07T22:26:04+02:00",
+      "k": "add",
+      "key": "additions",
+      "n": 1
+    },
+    {
+      "t": "2026-11-07T22:26:05+02:00",
+      "k": "add",
+      "key": "concerns",
+      "n": 2
+    },
+    {
+      "t": "2026-11-07T22:26:06+02:00",
+      "k": "ticket",
+      "ids": [
+        "03"
+      ],
+      "act": "review"
+    },
+    {
+      "t": "2026-11-07T22:29:40+02:00",
+      "k": "ticket",
+      "ids": [
+        "05"
+      ],
+      "act": "done",
+      "tests": {
+        "passed": 127,
+        "failed": 0
+      }
+    },
+    {
+      "t": "2026-11-07T22:29:41+02:00",
+      "k": "add",
+      "key": "additions",
+      "n": 1
+    },
+    {
+      "t": "2026-11-07T22:29:43+02:00",
+      "k": "add",
+      "key": "concerns",
+      "n": 3
+    },
+    {
+      "t": "2026-11-07T22:29:44+02:00",
+      "k": "add",
+      "key": "report",
+      "n": 1
+    },
+    {
+      "t": "2026-11-07T22:29:45+02:00",
+      "k": "tickets",
+      "n": 8
+    },
+    {
+      "t": "2026-11-07T22:31:07+02:00",
+      "k": "gate",
+      "g": "G3",
+      "ok": true,
+      "problems": 0
+    },
+    {
+      "t": "2026-11-07T22:33:00+02:00",
+      "k": "ticket",
+      "ids": [
+        "03"
+      ],
+      "act": "repair",
+      "note": "Разрешить — только полный клик по кнопке, не раньше 0.4 s; ответ на PermissionRequest не позже таймаута + 5 s даже при зависшем Dispatcher"
+    },
+    {
+      "t": "2026-11-07T22:33:01+02:00",
+      "k": "add",
+      "key": "concerns",
+      "n": 3
+    },
+    {
+      "t": "2026-11-07T22:43:20+02:00",
+      "k": "ticket",
+      "ids": [
+        "06"
+      ],
+      "act": "repair",
+      "note": "master не собирается: пространство имён DynamicIsland.Features.Keyboard затеняет System.Windows.Input.Keyboard в ChatPage.cs"
+    },
+    {
+      "t": "2026-11-07T22:43:35+02:00",
+      "k": "add",
+      "key": "concerns",
+      "n": 4
+    },
+    {
+      "t": "2026-11-07T22:44:58+02:00",
+      "k": "ticket",
+      "ids": [
+        "06"
+      ],
+      "act": "done",
+      "tests": {
+        "passed": 173,
+        "failed": 0
+      }
+    },
+    {
+      "t": "2026-11-07T22:44:59+02:00",
+      "k": "add",
+      "key": "additions",
+      "n": 1
+    },
+    {
+      "t": "2026-11-07T22:49:20+02:00",
+      "k": "ticket",
+      "ids": [
+        "03"
+      ],
+      "act": "done",
+      "tests": {
+        "passed": 260,
+        "failed": 0
+      }
+    },
+    {
+      "t": "2026-11-07T22:49:21+02:00",
+      "k": "add",
+      "key": "concerns",
+      "n": 4
+    },
+    {
+      "t": "2026-11-07T22:49:22+02:00",
+      "k": "tickets",
+      "n": 8
+    },
+    {
+      "t": "2026-11-07T22:50:13+02:00",
+      "k": "ticket",
+      "ids": [
+        "04"
+      ],
+      "act": "start"
     }
   ],
   "reqList": [
@@ -459,7 +812,7 @@ window.STATE =
     {
       "id": "R02",
       "text": "«как на макбуках»",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "R03",
@@ -469,7 +822,7 @@ window.STATE =
     {
       "id": "R04",
       "text": "«с ии»",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "R05",
@@ -484,7 +837,7 @@ window.STATE =
     {
       "id": "R07",
       "text": "«переключение песен»",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "R08",
@@ -494,12 +847,12 @@ window.STATE =
     {
       "id": "R09",
       "text": "«Все анимации … можешь проудмать»",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "R10",
       "text": "«и дизайн можешь проудмать»",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "R11",
@@ -558,9 +911,13 @@ window.STATE =
     },
     "G3": {
       "ok": true,
-      "at": "2026-11-07T20:48:13+02:00",
+      "at": "2026-11-07T22:31:07+02:00",
       "problems": 0
     }
   },
-  "result": null
+  "result": null,
+  "report": [
+    "Во время проверки музыки исполнитель случайно кликнул 5 раз в окно Chrome пользователя (страница Epidemic Sound, адресная строка), нажал «пуск/пауза» и на ~3 s включил Spotify; после этого синтетический ввод на экране запрещён",
+    "Исполнитель чата до запрета ввода один раз нажал Ctrl+Alt+Space — открылся быстрый ввод Claude Desktop пользователя; ещё были клики в поле острова"
+  ]
 }
