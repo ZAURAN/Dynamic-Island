@@ -35,6 +35,8 @@ public class ProgressBarSlim : FrameworkElement
     /// <summary>True while the user drags — don't push player position into <see cref="Value"/> meanwhile.</summary>
     public bool IsDragging { get; private set; }
     public event Action<double>? Seeked;
+    /// <summary>Fires on every position change of a click or drag, for controls that apply at once (volume).</summary>
+    public event Action<double>? Dragged;
 
     public ProgressBarSlim()
     {
@@ -74,6 +76,9 @@ public class ProgressBarSlim : FrameworkElement
         e.Handled = true;
     }
 
-    void Follow(MouseEventArgs e) =>
+    void Follow(MouseEventArgs e)
+    {
         SetCurrentValue(ValueProperty, ActualWidth <= 0 ? 0 : Math.Clamp(e.GetPosition(this).X / ActualWidth, 0, 1));
+        Dragged?.Invoke(Value);
+    }
 }

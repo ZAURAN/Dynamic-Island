@@ -48,6 +48,12 @@ public sealed class MediaFeature : IIslandFeature
     public Func<float> Peak { get; private set; } = () => 0;
     public event Action? Changed;
 
+    /// <summary>System output volume; null without a device. The demo shows a fixed level and never touches the real one.</summary>
+    public (float Level, bool Muted)? Volume => _demo != null ? (0.6f, false) : _audio?.ReadVolume();
+    public void SetVolume(float level) { if (_demo == null) _audio?.SetVolume(level); }
+    public void ToggleMute() { if (_demo == null) _audio?.ToggleMute(); }
+    void OnVolumeChanged(float level, bool muted) => Changed?.Invoke();
+
     public ActivityKind Kind => ActivityKind.Media;
     public string Title => "Музыка";
     public string Glyph => "";
@@ -69,6 +75,7 @@ public sealed class MediaFeature : IIslandFeature
         _media.Start();
         _audio = _ctx.Services.Get(() => new AudioService(_ctx.Ui));
         _audio.Start();
+        _audio.VolumeChanged += OnVolumeChanged;
         Peak = _audio.ReadPeak;
     }
 
@@ -84,6 +91,7 @@ public sealed class MediaFeature : IIslandFeature
             _media.TrackChanged -= OnTrackChanged;
             _media.Stop();
         }
+        if (_audio != null) _audio.VolumeChanged -= OnVolumeChanged;
         _audio?.Stop();
         Peak = () => 0;
         _pausedTimer.Stop();

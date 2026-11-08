@@ -30,6 +30,31 @@ public sealed class AudioService
         catch { return 0; }
     }
 
+    /// <summary>Master volume and mute of the default output; null without a device.</summary>
+    public (float Level, bool Muted)? ReadVolume()
+    {
+        try { return _volume == null ? null : (_volume.MasterVolumeLevelScalar, _volume.Mute); }
+        catch { return null; }
+    }
+
+    /// <summary>Sets the master volume (0..1); raising it above zero also unmutes.</summary>
+    public void SetVolume(float level)
+    {
+        try
+        {
+            if (_volume == null) return;
+            _volume.MasterVolumeLevelScalar = Math.Clamp(level, 0f, 1f);
+            if (level > 0 && _volume.Mute) _volume.Mute = false;
+        }
+        catch (Exception ex) { Log.Warn(ex, "audio: set volume"); }
+    }
+
+    public void ToggleMute()
+    {
+        try { if (_volume != null) _volume.Mute = !_volume.Mute; }
+        catch (Exception ex) { Log.Warn(ex, "audio: toggle mute"); }
+    }
+
     public void Start()
     {
         if (_refs++ > 0) return;

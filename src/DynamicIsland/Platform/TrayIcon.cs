@@ -1,7 +1,5 @@
 using System.Diagnostics;
 using System.Drawing;
-using System.Drawing.Drawing2D;
-using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace DynamicIsland.Platform;
@@ -26,7 +24,7 @@ public static class RestartCommand
 
 /// <summary>
 /// WinForms <see cref="NotifyIcon"/>: «Настройки», «Скрыть/Показать остров», «Перезапустить», «Выход»; double click → settings.
-/// The icon is drawn here (white capsule with a thin dark outline so it reads on a light and on a dark taskbar).
+/// The icon is the app icon, embedded in the assembly.
 /// NotifyIcon re-adds itself when Explorer restarts. UI thread only.
 /// </summary>
 public sealed class TrayIcon : IDisposable
@@ -52,7 +50,7 @@ public sealed class TrayIcon : IDisposable
         menu.Opening += (_, _) => _hideItem.Text = HideText(_isHidden());
         _icon = new NotifyIcon { Text = "Dynamic Island", ContextMenuStrip = menu };
         _icon.DoubleClick += (_, _) => OnSettings();
-        _drawn = Draw(PickSize());
+        _drawn = Load(PickSize());
         _icon.Icon = _drawn;
     }
 
@@ -80,32 +78,11 @@ public sealed class TrayIcon : IDisposable
         return new[] { 16, 20, 24, 32 }.OrderBy(s => Math.Abs(s - want)).First();
     }
 
-    /// <summary>The capsule at 16/20/24/32 px: white fill, 1 px dark edge, transparent around.</summary>
-    public static Bitmap DrawBitmap(int size)
+    /// <summary>The app icon at the given size, from the embedded .ico (it holds a hand-tuned frame for each small size).</summary>
+    public static Icon Load(int size)
     {
-        var bmp = new Bitmap(size, size, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-        using var g = Graphics.FromImage(bmp);
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.Clear(Color.Transparent);
-        float h = size * 0.42f, y = (size - h) / 2f, x = 1f, w = size - 2f;
-        using var path = new GraphicsPath();
-        float d = h;
-        path.AddArc(x, y, d, d, 90, 180);
-        path.AddArc(x + w - d, y, d, d, 270, 180);
-        path.CloseFigure();
-        using var fill = new SolidBrush(Color.White);
-        using var edge = new Pen(Color.FromArgb(190, 20, 20, 24), Math.Max(1f, size / 20f));
-        g.FillPath(fill, path);
-        g.DrawPath(edge, path);
-        return bmp;
-    }
-
-    static Icon Draw(int size)
-    {
-        using var bmp = DrawBitmap(size);
-        IntPtr h = bmp.GetHicon();
-        try { return (Icon)Icon.FromHandle(h).Clone(); }
-        finally { DestroyIcon(h); }
+        using var stream = typeof(TrayIcon).Assembly.GetManifestResourceStream("app.ico")!;
+        return new Icon(stream, size, size);
     }
 
     public void Dispose()
@@ -115,6 +92,4 @@ public sealed class TrayIcon : IDisposable
         _drawn?.Dispose();
         _drawn = null;
     }
-
-    [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr handle);
 }

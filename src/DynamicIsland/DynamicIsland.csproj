@@ -33,4 +33,8 @@
     <InternalsVisibleTo Include="DynamicIsland.Tests" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Assets/app.ico" LogicalName="app.ico" />
+  </ItemGroup>
+
 </Project>

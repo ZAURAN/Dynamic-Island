@@ -36,19 +36,13 @@ public sealed class TrayIconTests
     [InlineData(20)]
     [InlineData(24)]
     [InlineData(32)]
-    public void The_drawn_icon_is_a_white_capsule_on_transparent_with_a_dark_edge(int size)
+    public void The_tray_icon_is_the_app_icon_at_the_requested_size(int size)
     {
-        using var bmp = TrayIcon.DrawBitmap(size);
+        using var icon = TrayIcon.Load(size);
+        using var bmp = icon.ToBitmap();
         Assert.Equal(size, bmp.Width);
-        Assert.Equal(0, bmp.GetPixel(0, 0).A);                                     // corner transparent
-        var mid = bmp.GetPixel(size / 2, size / 2);
-        Assert.Equal((255, 255, 255, 255), (mid.R, mid.G, mid.B, mid.A));          // white body
-        bool darkEdge = false;                                                      // visible on a light taskbar
-        for (int y = 0; y < size; y++)
-        {
-            var p = bmp.GetPixel(size / 2, y);
-            if (p.A > 100 && p.R < 130) darkEdge = true;
-        }
-        Assert.True(darkEdge);
+        Assert.True(bmp.GetPixel(0, 0).A < 20);                                    // corner transparent (resampling leaves a trace)
+        var mid = bmp.GetPixel(size / 4, size / 2);
+        Assert.True(mid.A > 200 && mid.R < 60);                                    // black island on the tile
     }
 }

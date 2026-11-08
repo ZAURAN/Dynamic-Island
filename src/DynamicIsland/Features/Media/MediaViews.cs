@@ -102,9 +102,24 @@ public static class MediaViews
         prev.Click += (_, _) => f.Previous();
         play.Click += (_, _) => f.PlayPause();
         next.Click += (_, _) => f.Next();
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 4, 0, 0), Children = { prev, play, next } };
-        Grid.SetRow(buttons, 4);
-        right.Children.Add(buttons);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Children = { prev, play, next } };
+
+        var speakerIcon = IslandIcons.GeometryFor(IslandIcons.Speaker, 16);
+        var mutedIcon = IslandIcons.GeometryFor(IslandIcons.SpeakerMuted, 16);
+        var mute = new IconButton { Icon = speakerIcon, Width = 28, Height = 28, FontSize = 16, Background = Brushes.Transparent };
+        mute.Click += (_, _) => f.ToggleMute();
+        var volumeBar = new ProgressBarSlim { Width = 72, IsInteractive = true, Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0) };
+        volumeBar.Dragged += v => f.SetVolume((float)v);
+        var volume = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Children = { mute, volumeBar } };
+        volume.MouseWheel += (_, e) =>
+        {
+            if (f.Volume is { } now) f.SetVolume(now.Level + Math.Sign(e.Delta) * 0.02f);
+            e.Handled = true;
+        };
+
+        var controls = new Grid { Margin = new Thickness(0, 4, 0, 0), Children = { buttons, volume } };
+        Grid.SetRow(controls, 4);
+        right.Children.Add(controls);
         root.Children.Add(top);
 
         var chips = new StackPanel { Orientation = Orientation.Horizontal, Height = 26, Margin = new Thickness(0, ChipsHeight - 26, 0, 0) };
@@ -148,6 +163,15 @@ public static class MediaViews
             play.IsEnabled = s.CanPlayPause;
             prev.IsEnabled = s.Track != null && s.CanPrevious;
             next.IsEnabled = s.Track != null && s.CanNext;
+
+            var v = f.Volume;
+            volume.Visibility = v != null ? Visibility.Visible : Visibility.Collapsed;
+            if (v is { } vol)
+            {
+                bool silent = vol.Muted || vol.Level < 0.005f;
+                mute.Icon = silent ? mutedIcon : speakerIcon;
+                if (!volumeBar.IsDragging) volumeBar.Value = vol.Muted ? 0 : vol.Level;
+            }
 
             var key = string.Join("\n", s.Sessions.Select(x => x.Id + "\t" + x.AppName)) + "\n" + s.CurrentSessionId;
             if (key != chipsKey)
