@@ -17,7 +17,7 @@ public class SegmentedControl : UserControl
 
     public static readonly DependencyProperty ThumbBrushProperty =
         DependencyProperty.Register(nameof(ThumbBrush), typeof(Brush), typeof(SegmentedControl),
-            new PropertyMetadata(IconButton.Frozen(Color.FromRgb(0x63, 0x63, 0x66)), (d, e) => ((SegmentedControl)d)._thumb.Background = (Brush)e.NewValue));
+            new PropertyMetadata(IconButton.Frozen(Color.FromRgb(0x6E, 0x6E, 0x73)), (d, e) => ((SegmentedControl)d)._thumb.Background = (Brush)e.NewValue));
 
     public int SelectedIndex { get => (int)GetValue(SelectedIndexProperty); set => SetValue(SelectedIndexProperty, value); }
     public Brush ThumbBrush { get => (Brush)GetValue(ThumbBrushProperty); set => SetValue(ThumbBrushProperty, value); }
@@ -25,7 +25,7 @@ public class SegmentedControl : UserControl
     /// <summary>Raised with the new index after a user click.</summary>
     public event Action<int>? SelectionChanged;
 
-    readonly Border _thumb = new() { CornerRadius = new CornerRadius(7), HorizontalAlignment = HorizontalAlignment.Left };
+    readonly Border _thumb = new() { CornerRadius = new CornerRadius(13), HorizontalAlignment = HorizontalAlignment.Left };
     readonly TranslateTransform _thumbX = new();
     readonly UniformGrid _cells = new() { Rows = 1 };
     readonly Spring _x = new(0, 0.36, 0.8);
@@ -45,7 +45,7 @@ public class SegmentedControl : UserControl
         _thumb.RenderTransform = _thumbX;
         var root = new Border
         {
-            CornerRadius = new CornerRadius(9), Padding = new Thickness(2),
+            CornerRadius = new CornerRadius(15), Padding = new Thickness(2),
             Child = new Grid { Children = { _thumb, _cells } },
         };
         root.SetBinding(Border.BackgroundProperty, new System.Windows.Data.Binding(nameof(Background)) { Source = this });
@@ -53,7 +53,7 @@ public class SegmentedControl : UserControl
         SizeChanged += (_, e) =>
         {
             // UserControl paints its own Background as a square: round it off with the same radius as the track.
-            Clip = new RectangleGeometry(new Rect(0, 0, e.NewSize.Width, e.NewSize.Height), 9, 9);
+            Clip = new RectangleGeometry(new Rect(0, 0, e.NewSize.Width, e.NewSize.Height), 15, 15);
             Layout(snap: true);
         };
     }

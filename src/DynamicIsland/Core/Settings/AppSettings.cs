@@ -13,6 +13,7 @@ public sealed class AppSettings
     public bool Autostart { get; set; } = true;
     public string? MonitorDeviceName { get; set; }          // null = primary
     public bool HideInFullscreen { get; set; } = true;
+    public bool TuckOverWindows { get; set; } = true;
     public IdleStyle IdleStyle { get; set; } = IdleStyle.Pill;
     public FeatureToggles Features { get; set; } = new();
     public ChatProvider DefaultChatProvider { get; set; } = ChatProvider.Claude;

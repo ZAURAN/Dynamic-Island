@@ -6,6 +6,7 @@ using System.Windows.Media;
 using System.Windows.Media.Effects;
 using System.Windows.Threading;
 using DynamicIsland.Platform;
+using DynamicIsland.UI;
 using DynamicIsland.UI.Controls;
 
 namespace DynamicIsland.Features.Media;
@@ -53,8 +54,8 @@ public static class MediaViews
 
     public static FrameworkElement BubbleIcon(MediaFeature f)
     {
-        var g = Glyph("", 15);
-        return Live(g, f, () => g.Foreground = AccentBrush(f.Snapshot));
+        var g = IslandIcons.Create(IslandIcons.Note, 16, AccentBrush(f.Snapshot), default)!;
+        return Live(g, f, () => g.Fill = AccentBrush(f.Snapshot));
     }
 
     // ───────────────────────── expanded page ─────────────────────────
@@ -93,9 +94,11 @@ public static class MediaViews
         right.Children.Add(timeline);
         bar.Seeked += f.Seek;
 
-        var prev = new IconButton { Glyph = "", Background = Brushes.Transparent, Margin = new Thickness(8, 0, 8, 0) };
-        var play = new IconButton { Glyph = "", Width = 42, Height = 42, FontSize = 18, Margin = new Thickness(8, 0, 8, 0) };
-        var next = new IconButton { Glyph = "", Background = Brushes.Transparent, Margin = new Thickness(8, 0, 8, 0) };
+        var playIcon = IslandIcons.GeometryFor(IslandIcons.Play, 22);
+        var pauseIcon = IslandIcons.GeometryFor(IslandIcons.Pause, 22);
+        var prev = new IconButton { Icon = IslandIcons.GeometryFor(IslandIcons.Previous, 20), FontSize = 20, Background = Brushes.Transparent, Margin = new Thickness(8, 0, 8, 0) };
+        var play = new IconButton { Icon = playIcon, Width = 42, Height = 42, FontSize = 22, Margin = new Thickness(8, 0, 8, 0) };
+        var next = new IconButton { Icon = IslandIcons.GeometryFor(IslandIcons.Next, 20), FontSize = 20, Background = Brushes.Transparent, Margin = new Thickness(8, 0, 8, 0) };
         prev.Click += (_, _) => f.Previous();
         play.Click += (_, _) => f.PlayPause();
         next.Click += (_, _) => f.Next();
@@ -141,7 +144,7 @@ public static class MediaViews
             bar.FillBrush = Brushes.White;
             Tick();
 
-            play.Glyph = s.IsPlaying ? "" : "";
+            play.Icon = s.IsPlaying ? pauseIcon : playIcon;
             play.IsEnabled = s.CanPlayPause;
             prev.IsEnabled = s.Track != null && s.CanPrevious;
             next.IsEnabled = s.Track != null && s.CanNext;
@@ -195,11 +198,7 @@ public static class MediaViews
         var placeholder = new Border
         {
             CornerRadius = new CornerRadius(radius), Background = Res<Brush>("ButtonFillBrush"),
-            Child = new TextBlock
-            {
-                Text = "", FontFamily = Res<FontFamily>("IconFont"), FontSize = Math.Round(size * 0.42),
-                Foreground = Res<Brush>("TextSecondaryBrush"), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-            },
+            Child = IslandIcons.Create(IslandIcons.Note, Math.Round(size * 0.46), Res<Brush>("TextSecondaryBrush"), default),
         };
         var grid = new Grid { Width = size, Height = size, Children = { placeholder, image } };
         var fx = glow ? new DropShadowEffect { BlurRadius = 44, ShadowDepth = 0, Opacity = 0 } : null;

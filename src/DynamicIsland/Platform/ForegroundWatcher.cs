@@ -70,6 +70,31 @@ public sealed class ForegroundWatcher : IDisposable
         }
     }
 
+    /// <summary>The foreground window reaches under the island (a maximized browser's tabs, for one): top within <paramref name="heightPx"/> of the monitor top, spanning its center.</summary>
+    public bool IsUnderIsland(MonitorInfo m, int halfWidthPx, int heightPx)
+    {
+        try
+        {
+            var hwnd = Native.GetForegroundWindow();
+            if (hwnd == IntPtr.Zero || hwnd == _island || !Native.IsWindowVisible(hwnd)) return false;
+            var cls = new StringBuilder(64);
+            Native.GetClassName(hwnd, cls, cls.Capacity);
+            if (ShellClasses.Contains(cls.ToString())) return false;
+
+            if (Native.DwmGetWindowAttribute(hwnd, Native.DWMWA_EXTENDED_FRAME_BOUNDS, out var r, Marshal.SizeOf<Native.RECT>()) != 0
+                && !Native.GetWindowRect(hwnd, out r))
+                return false;
+            var b = m.BoundsPx;
+            int center = b.X + b.Width / 2;
+            return r.Top < b.Y + heightPx && r.Bottom > b.Y && r.Left < center + halfWidthPx && r.Right > center - halfWidthPx;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn(ex, "island overlap check");
+            return false;
+        }
+    }
+
     public void ReassertTopmost() =>
         Native.SetWindowPos(_island, Native.HWND_TOPMOST, 0, 0, 0, 0,
                             Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_NOOWNERZORDER);

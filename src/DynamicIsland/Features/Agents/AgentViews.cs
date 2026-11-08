@@ -4,14 +4,22 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Shapes;
+using System.Windows.Threading;
 using DynamicIsland.Core.Agents;
+using DynamicIsland.UI;
 using DynamicIsland.UI.Controls;
 
 namespace DynamicIsland.Features.Agents;
 
+/// <summary>Star turn (6 s), breath (0.9↔1.0, 1.2 s period) and cursor blink (1 s) at <paramref name="t"/> seconds.</summary>
+static class GlyphMotion
+{
+    public static (double Angle, double Scale, double Blink) At(double t) =>
+        (t * 60 % 360, 0.9 + 0.05 * (1 - Math.Cos(Math.PI * t / 0.6)), t % 1 < 0.5 ? 1 : 0);
+}
+
 /// <summary>
-/// Claude starburst (coral) or Codex «&gt;_» (white). Working: the star spins and breathes (0.9↔1.0, 1.2 s), the cursor
-/// blinks. All working glyphs share one animated transform, so a re-created element continues the motion without a jump;
+/// Claude mark (coral) or OpenAI mark for Codex (white). Working: the mark spins and breathes (0.9↔1.0, 1.2 s). All working glyphs share one animated transform, so a re-created element continues the motion without a jump;
 /// the animations run only while at least one working glyph is on screen.
 /// </summary>
 sealed class AgentGlyph : Grid
@@ -19,14 +27,12 @@ sealed class AgentGlyph : Grid
     static readonly RotateTransform SpinAngle = new();
     static readonly ScaleTransform Breath = new(1, 1);
     static readonly TransformGroup Spin = new() { Children = { Breath, SpinAngle } };
-    static readonly SolidColorBrush BlinkingCursor = new(Color.FromRgb(0xF5, 0xF5, 0xF7));
-    static readonly Geometry Starburst = BuildStarburst();
     static int _users;
+    static DispatcherTimer? _tick;
 
     readonly double _size;
     AgentProvider? _provider;
     FrameworkElement? _star;
-    TextBlock? _cursor;
     bool _working, _holding;
 
     public AgentGlyph(double size)
@@ -44,8 +50,7 @@ sealed class AgentGlyph : Grid
             _provider = provider;
             Children.Clear();
             _star = null;
-            _cursor = null;
-            Children.Add(provider == AgentProvider.Codex ? CodexMark() : ClaudeMark());
+            Children.Add(provider == AgentProvider.Codex ? Mark(IslandIcons.CodexMark, "CodexBrush") : Mark(IslandIcons.ClaudeMark, "ClaudeBrush"));
         }
         _working = working;
         Sync();
@@ -53,7 +58,7 @@ sealed class AgentGlyph : Grid
 
     void Sync()
     {
-        bool want = _working && IsLoaded;
+        bool want = _working && IsLoaded && !IslandMotion.Reduced;
         if (want != _holding)
         {
             _holding = want;
@@ -61,79 +66,35 @@ sealed class AgentGlyph : Grid
             else if (--_users == 0) StopShared();
         }
         if (_star != null) _star.RenderTransform = _holding ? Spin : Transform.Identity;
-        if (_cursor != null) _cursor.Foreground = _holding ? BlinkingCursor : AgentsFeature.Brush("CodexBrush");
     }
 
-    FrameworkElement ClaudeMark()
+    FrameworkElement Mark(Geometry mark, string brush)
     {
-        var path = new Path
-        {
-            Data = Starburst, Stroke = AgentsFeature.Brush("ClaudeBrush"), StrokeThickness = 2.5,
-            StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
-        };
+        var path = new Path { Data = mark, Fill = AgentsFeature.Brush(brush) };
         _star = new Viewbox { Child = new Canvas { Width = 24, Height = 24, Children = { path } }, RenderTransformOrigin = new Point(0.5, 0.5) };
         return _star;
     }
 
-    FrameworkElement CodexMark()
-    {
-        TextBlock Part(string s) => new()
-        {
-            Text = s, FontFamily = AgentsFeature.Font("MonoFont"), FontSize = _size * 0.78, FontWeight = FontWeights.Bold,
-            Foreground = AgentsFeature.Brush("CodexBrush"), VerticalAlignment = VerticalAlignment.Center,
-        };
-        _cursor = Part("_");
-        return new StackPanel
-        {
-            Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-            Children = { Part(">"), _cursor },
-        };
-    }
-
     static void StartShared()
     {
-        var spin = new DoubleAnimation(0, 360, TimeSpan.FromSeconds(6)) { RepeatBehavior = RepeatBehavior.Forever };
-        var breath = new DoubleAnimation(0.9, 1.0, TimeSpan.FromSeconds(0.6))
+        // ponytail: a plain 30 Hz timer, like the equalizer: repeating WPF animations cost far more on a software-rendered layered window
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        _tick = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromSeconds(1.0 / 30) };
+        _tick.Tick += (_, _) =>
         {
-            AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+            var m = GlyphMotion.At(clock.Elapsed.TotalSeconds);
+            SpinAngle.Angle = m.Angle;
+            Breath.ScaleX = Breath.ScaleY = m.Scale;
         };
-        var blink = new DoubleAnimationUsingKeyFrames
-        {
-            Duration = TimeSpan.FromSeconds(1), RepeatBehavior = RepeatBehavior.Forever,
-            KeyFrames = { new DiscreteDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.Zero)), new DiscreteDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(0.5))) },
-        };
-        // ponytail: 30 fps is plenty for a 16 px star and halves the software-rendered frames; raise if it looks choppy
-        foreach (var t in new Timeline[] { spin, breath, blink }) Timeline.SetDesiredFrameRate(t, 30);
-        SpinAngle.BeginAnimation(RotateTransform.AngleProperty, spin);
-        Breath.BeginAnimation(ScaleTransform.ScaleXProperty, breath);
-        Breath.BeginAnimation(ScaleTransform.ScaleYProperty, breath);
-        BlinkingCursor.BeginAnimation(Brush.OpacityProperty, blink);
+        _tick.Start();
     }
 
     static void StopShared()
     {
-        SpinAngle.BeginAnimation(RotateTransform.AngleProperty, null);
-        Breath.BeginAnimation(ScaleTransform.ScaleXProperty, null);
-        Breath.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-        BlinkingCursor.BeginAnimation(Brush.OpacityProperty, null);
-    }
-
-    /// <summary>12 uneven rays from the center, like Claude's mark (24×24 box).</summary>
-    static Geometry BuildStarburst()
-    {
-        double[] length = [10.6, 8.8, 10.2, 8.2, 10.8, 9.2, 10.0, 8.5, 10.5, 9.0, 10.3, 8.7];
-        var g = new StreamGeometry();
-        using (var c = g.Open())
-        {
-            for (int i = 0; i < length.Length; i++)
-            {
-                double a = (i * 30 + (i % 2) * 4 - 90) * Math.PI / 180;
-                c.BeginFigure(new Point(12 + 1.2 * Math.Cos(a), 12 + 1.2 * Math.Sin(a)), false, false);
-                c.LineTo(new Point(12 + length[i] * Math.Cos(a), 12 + length[i] * Math.Sin(a)), true, false);
-            }
-        }
-        g.Freeze();
-        return g;
+        _tick?.Stop();
+        _tick = null;
+        SpinAngle.Angle = 0;
+        Breath.ScaleX = Breath.ScaleY = 1;
     }
 }
 

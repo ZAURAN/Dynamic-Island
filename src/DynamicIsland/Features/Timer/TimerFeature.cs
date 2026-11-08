@@ -55,7 +55,7 @@ public sealed class TimerFeature : IIslandFeature
     public string Title => "Таймер";
     public string Glyph => "";
     public bool HasExpandedPage => true;
-    public double CompactContentWidth => 300;
+    public double CompactContentWidth => 220;
     public double ExpandedPageHeight => 112;
 
     internal TimerModel Model => _model;

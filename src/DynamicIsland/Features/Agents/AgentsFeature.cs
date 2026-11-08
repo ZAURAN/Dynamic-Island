@@ -237,7 +237,7 @@ public sealed class AgentsFeature : IIslandFeature
 
         var buttons = PermissionButtons(p.RequestId);
         buttons.VerticalAlignment = VerticalAlignment.Bottom;
-        var body = new Grid { Margin = new Thickness(18, 9, 18, 9), Children = { top, buttons } };
+        var body = new Grid { Margin = new Thickness(18, 6, 18, 14), Children = { top, buttons } };
         top.VerticalAlignment = VerticalAlignment.Top;
 
         // the peek's padding is 18,10 — reach the shape's edges for the rim
@@ -370,7 +370,7 @@ public sealed class AgentsFeature : IIslandFeature
         readonly AgentGlyph _glyph = new(18);
         readonly TextBlock _project = Text("BodyText"), _status = Text("CaptionText"), _time = Text("TabularText"), _message = Text("CaptionText");
         readonly FrameworkElement _check = AgentViews.CheckMark(16, draw: false);
-        readonly IconButton _folder = new() { Glyph = "\uE838", Width = 28, Height = 28, FontSize = 13, Margin = new Thickness(8, 0, 0, 0), ToolTip = "Открыть папку" };
+        readonly IconButton _folder = new() { Icon = IslandIcons.GeometryFor(IslandIcons.Folder, 15), Width = 28, Height = 28, FontSize = 15, Margin = new Thickness(8, 0, 0, 0), ToolTip = "Открыть папку" };
         readonly AgentsFeature _f;
         readonly Border _buttons = new() { Margin = new Thickness(30, 8, 0, 0), Height = 28 };
         AgentSession? _session;

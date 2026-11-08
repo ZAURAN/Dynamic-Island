@@ -53,6 +53,7 @@ public sealed partial class IslandWindow : Window
     readonly StackPanel _dots = new() { Orientation = Orientation.Horizontal, Visibility = Visibility.Collapsed };
     readonly Ellipse _micDot, _camDot;
     readonly ScaleTransform _alertScale = new(1, 1, CenterX, 0);
+    readonly Spring _alert = new(1, 0.32, 0.35);
     readonly DropShadowEffect _alertFx = new() { BlurRadius = 26, ShadowDepth = 0, Opacity = 0 };
     bool _alerting;
     readonly DropShadowEffect _shadowFx = new() { BlurRadius = 24, ShadowDepth = 8, Direction = 270, Opacity = 0, Color = Colors.Black };
@@ -64,7 +65,7 @@ public sealed partial class IslandWindow : Window
     (double W, double H) _swapFrom;
     ActivityKind? _bubbleKind;
     ActivityKind? _requestedPage;
-    bool _pinned, _force, _hiddenFs, _hiddenUser, _keyboardMode, _dotsWanted, _mic, _cam;
+    bool _pinned, _force, _hiddenFs, _hiddenUser, _tucked, _keyboardMode, _dotsWanted, _mic, _cam;
     double _reserve;                                   // strip at each side of the shape kept free for the privacy dots
     DateTimeOffset _forceSince;
 
@@ -238,12 +239,12 @@ public sealed partial class IslandWindow : Window
     public void Alert(Color glow)
     {
         var begin = TimeSpan.FromMilliseconds(300);              // the shape is still growing to the peek: start as it arrives
-        var shake = new DoubleAnimation(1, 1.04, TimeSpan.FromMilliseconds(140))
+        if (!IslandMotion.Reduced)
         {
-            AutoReverse = true, RepeatBehavior = new RepeatBehavior(3), BeginTime = begin, EasingFunction = new SineEase(),
-        };
-        _alertScale.BeginAnimation(ScaleTransform.ScaleXProperty, shake);
-        _alertScale.BeginAnimation(ScaleTransform.ScaleYProperty, shake);
+            var kick = new System.Windows.Threading.DispatcherTimer { Interval = begin };
+            kick.Tick += (_, _) => { kick.Stop(); _alert.Kick(1.17); SpringDriver.Run(_frame); };
+            kick.Start();
+        }
 
         _alertFx.Color = glow;
         _alerting = true;
@@ -259,7 +260,7 @@ public sealed partial class IslandWindow : Window
     /// <summary>First-run entrance: grows from a 0×0 point with a pronounced bounce (damping 0.6).</summary>
     public void PlayIntro()
     {
-        foreach (var s in new[] { _w, _h, _r }) { s.Snap(0); s.Retune(0.5, 0.6); }
+        foreach (var s in new[] { _w, _h, _r }) { s.Snap(0); s.Retune(0.5, IslandMotion.Reduced ? 1 : 0.6); }
         _visual = null;
         Recompute(keepTune: true);
     }
@@ -308,6 +309,10 @@ public sealed partial class IslandWindow : Window
     {
         if (_foreground == null) return;
         SetHiddenByFullscreen(_settings().HideInFullscreen && _foreground.IsFullscreenOn(Monitor));
+        double compact = IslandLayout.Compact(double.MaxValue).Width, height = IslandLayout.Compact(0).Height;
+        bool tucked = _settings().TuckOverWindows
+            && _foreground.IsUnderIsland(Monitor, (int)(compact / 2 * Monitor.DpiScale), (int)(height * Monitor.DpiScale));
+        if (tucked != _tucked) { _tucked = tucked; Recompute(); }
     }
 
     void OnDrop(object sender, DragEventArgs e)
@@ -405,7 +410,8 @@ public sealed partial class IslandWindow : Window
             HiddenByFullscreen: _hiddenFs, HiddenByUser: _hiddenUser,
             IdleStyle: _settings().IdleStyle,
             CompactContentWidth: Feature(_hub.Primary)?.CompactContentWidth ?? 300,
-            ExpandedPageHeight: (Feature(page)?.ExpandedPageHeight ?? 160) + Chrome(pages.Count));
+            ExpandedPageHeight: (Feature(page)?.ExpandedPageHeight ?? 160) + Chrome(pages.Count),
+            Tucked: _tucked);
         var visual = IslandPresenter.Compute(input);
         _reserve = PrivacyDotsLayout.Reserve(_mic, _cam, visual.Mode);
         Apply(PrivacyDotsLayout.Widen(visual, _reserve), pages, keepTune);
@@ -421,7 +427,7 @@ public sealed partial class IslandWindow : Window
             bool expanding = v.Mode == IslandMode.Expanded && prev?.Mode != IslandMode.Expanded;
             bool collapsing = prev?.Mode == IslandMode.Expanded && v.Mode != IslandMode.Expanded || v.Mode == IslandMode.Hidden;
             var (response, damping) = expanding ? (0.38, 0.72) : collapsing ? (0.34, 0.86) : (0.42, 0.78);
-            foreach (var s in new[] { _w, _h, _r, _bubbleX }) s.Retune(response, damping);
+            foreach (var s in new[] { _w, _h, _r, _bubbleX }) s.Retune(response, IslandMotion.Reduced ? 1 : damping);
         }
         _w.Target = v.Size.Width;
         _h.Target = v.Size.Height;
@@ -479,6 +485,8 @@ public sealed partial class IslandWindow : Window
         moving |= _bubbleX.Step(dt);
         moving |= _bubbleScale.Step(dt);
         moving |= _shadow.Step(dt);
+        moving |= _alert.Step(dt);
+        _alertScale.ScaleX = _alertScale.ScaleY = _alert.Value;
         ApplyShape();
 
         if (_pending != null && Progress() >= SwapAt) SwapContent();
@@ -698,7 +706,7 @@ public sealed partial class IslandWindow : Window
                     Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center,
                     Children =
                     {
-                        new TextBlock { Text = p.Glyph, FontFamily = Font("IconFont"), FontSize = 13, Foreground = fg, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 1, 6, 0) },
+                        (UIElement?)IslandIcons.Create(p.Glyph, 15, fg, new Thickness(0, 0, 6, 0)) ?? new TextBlock { Text = p.Glyph, FontFamily = Font("IconFont"), FontSize = 13, Foreground = fg, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 1, 6, 0) },
                         new TextBlock { Text = p.Title, Style = TextStyle("CompactText"), Foreground = fg },
                     },
                 },

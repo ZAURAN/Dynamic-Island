@@ -12,6 +12,7 @@
     <RootNamespace>DynamicIsland</RootNamespace>
     <AssemblyName>DynamicIsland</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <!-- WPF needs PerMonitorV2 in app.manifest; the WinForms analyzer wants an API call instead. -->
     <NoWarn>$(NoWarn);WFAC010</NoWarn>
     <!-- Always-on background app: no background-GC thread/heap reservations. -->

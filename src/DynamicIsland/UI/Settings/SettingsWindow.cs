@@ -105,6 +105,8 @@ public sealed class SettingsWindow : Window
             Row("Монитор", MonitorPicker(s)),
             Row("Прятать в полноэкранных приложениях", Toggle(s.HideInFullscreen, v => Apply(x => x.HideInFullscreen = v)),
                 "Игры, видео и презентации"),
+            Row("Не закрывать вкладки браузера", Toggle(s.TuckOverWindows, v => Apply(x => x.TuckOverWindows = v)),
+                "У развёрнутого окна остров сжимается в полоску"),
             Row("Вид в простое", Segments(["Капсула", "Полоска", "Скрыт"], (int)s.IdleStyle, i => Apply(x => x.IdleStyle = (IdleStyle)i), 210))));
 
         var f = s.Features;

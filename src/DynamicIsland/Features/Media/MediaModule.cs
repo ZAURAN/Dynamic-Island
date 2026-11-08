@@ -52,7 +52,7 @@ public sealed class MediaFeature : IIslandFeature
     public string Title => "Музыка";
     public string Glyph => "";
     public bool HasExpandedPage => true;
-    public double CompactContentWidth => 320;
+    public double CompactContentWidth => 240;
     public double ExpandedPageHeight => _chips ? MediaViews.PageHeight + MediaViews.ChipsHeight : MediaViews.PageHeight;
 
     public FrameworkElement CreateCompactLeft() => MediaViews.CompactArtwork(this);

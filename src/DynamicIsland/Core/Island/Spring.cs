@@ -57,6 +57,9 @@ public sealed class Spring
 
     public bool IsAtRest => Math.Abs(Value - Target) < RestEpsilon && Math.Abs(Velocity) < RestEpsilon;
 
+    /// <summary>Adds velocity: the value swings away from the target and settles back.</summary>
+    public void Kick(double velocity) => Velocity += velocity;
+
     /// <summary>Jumps to <paramref name="value"/> and stops there (target = value).</summary>
     public void Snap(double value)
     {
