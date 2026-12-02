@@ -65,6 +65,59 @@ public sealed class IslandWindowLayoutTests
         });
     }
 
+    [Fact]
+    public void Everything_drawn_floats_TopGap_below_the_window_top()
+    {
+        RunSta(() =>
+        {
+            if (Application.Current == null) new App().InitializeComponent();
+            var settings = new AppSettings();
+            var window = new IslandWindow(new ActivityHub(), [new PageFeature()], () => settings);
+            try
+            {
+                window.ExpandTo(ActivityKind.Agents);
+                var root = (Canvas)window.Content;
+                Assert.Equal(IslandLayout.WindowSize.h, window.Height);
+                Assert.Equal(460 + 8, window.Height);              // taller by the gap: shadow and glow fit
+                foreach (UIElement child in root.Children)         // shape, content, bubble, privacy dots
+                    Assert.True(Canvas.GetTop(child) >= 8, $"{child.GetType().Name} at {Canvas.GetTop(child)}");
+                Assert.Equal(8, Canvas.GetTop(root.Children[0]));  // the shape
+                Assert.Equal(8, Canvas.GetTop(root.Children[1]));  // the clipped content canvas
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Hover_zone_reaches_the_screen_edge_over_the_gap_in_every_state()
+    {
+        RunSta(() =>
+        {
+            if (Application.Current == null) new App().InitializeComponent();
+            var settings = new AppSettings();
+            var window = new IslandWindow(new ActivityHub(), [new PageFeature()], () => settings);
+            try
+            {
+                var zoneOf = typeof(IslandWindow).GetMethod("HoverZone", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                window.RequestLayout();                                   // idle pill, snapped
+                var idle = (Rect)zoneOf.Invoke(window, null)!;
+                Assert.Equal(new Rect(380 - 90, 0, 180, 8 + 30), idle);   // mouse at y = 0 over the pill hovers it
+
+                window.ExpandTo(ActivityKind.Agents);
+                var frame = (Func<double, bool>)typeof(IslandWindow)
+                    .GetMethod("OnFrame", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .CreateDelegate(typeof(Func<double, bool>), window);
+                for (int i = 0; i < 600 && frame(1.0 / 60); i++) { }
+                var size = window.Visual!.Size;
+                var expanded = (Rect)zoneOf.Invoke(window, null)!;
+                Assert.Equal(0, expanded.Top);
+                Assert.Equal(8 + size.Height, expanded.Bottom, 1);
+                Assert.Equal(size.Width, expanded.Width, 1);
+            }
+            finally { window.Close(); }
+        });
+    }
+
     static int ContentLayers(IslandWindow w) => ((Canvas)((Canvas)w.Content).Children[1]).Children.Count;
 
     // Window.Content is the root canvas; its second child is the clipped content canvas with the shown layer.

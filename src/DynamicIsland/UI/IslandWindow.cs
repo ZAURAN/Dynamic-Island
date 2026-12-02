@@ -29,6 +29,8 @@ public sealed partial class IslandWindow : Window
     static readonly TimeSpan ForceGrace = TimeSpan.FromSeconds(1.5);
 
     static double CenterX => IslandLayout.WindowSize.w / 2;
+    // The window hangs from the monitor top; everything drawn sits TopGap lower, so the island floats below the edge.
+    const double TopGap = IslandLayout.TopGap;
 
     readonly ActivityHub _hub;
     readonly IReadOnlyList<IIslandFeature> _features;
@@ -52,7 +54,7 @@ public sealed partial class IslandWindow : Window
     readonly ScaleTransform _bubbleTransform = new(0, 0, 18, 18);
     readonly StackPanel _dots = new() { Orientation = Orientation.Horizontal, Visibility = Visibility.Collapsed };
     readonly Ellipse _micDot, _camDot;
-    readonly ScaleTransform _alertScale = new(1, 1, CenterX, 0);
+    readonly ScaleTransform _alertScale = new(1, 1, CenterX, TopGap);   // center follows the shape (ApplyShape)
     readonly Spring _alert = new(1, 0.32, 0.35);
     readonly DropShadowEffect _alertFx = new() { BlurRadius = 26, ShadowDepth = 0, Opacity = 0 };
     bool _alerting;
@@ -109,6 +111,10 @@ public sealed partial class IslandWindow : Window
         _root.RenderTransform = _alertScale;
         _content.Width = Width;
         _content.Height = Height;
+        Canvas.SetTop(_shape, TopGap);
+        Canvas.SetTop(_content, TopGap);
+        Canvas.SetTop(_bubble, TopGap);
+        Canvas.SetTop(_dots, TopGap);
         _root.Children.Add(_shape);
         _root.Children.Add(_content);
 
@@ -288,7 +294,7 @@ public sealed partial class IslandWindow : Window
         Native.SetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE, new IntPtr(ex));
     }
 
-    /// <summary>Top edge at the monitor top, centered, size <see cref="IslandLayout.WindowSize"/> at the monitor's DPI.</summary>
+    /// <summary>Top edge at the monitor top (the shape floats <see cref="TopGap"/> lower), centered, size <see cref="IslandLayout.WindowSize"/> at the monitor's DPI.</summary>
     void Position()
     {
         if (_hwnd == IntPtr.Zero) return;
@@ -309,7 +315,7 @@ public sealed partial class IslandWindow : Window
     {
         if (_foreground == null) return;
         SetHiddenByFullscreen(_settings().HideInFullscreen && _foreground.IsFullscreenOn(Monitor));
-        double compact = IslandLayout.Compact(double.MaxValue).Width, height = IslandLayout.Compact(0).Height;
+        double compact = IslandLayout.Compact(double.MaxValue).Width, height = TopGap + IslandLayout.Compact(0).Height;
         bool tucked = _settings().TuckOverWindows
             && _foreground.IsUnderIsland(Monitor, (int)(compact / 2 * Monitor.DpiScale), (int)(height * Monitor.DpiScale));
         if (tucked != _tucked) { _tucked = tucked; Recompute(); }
@@ -363,16 +369,16 @@ public sealed partial class IslandWindow : Window
     Rect HoverZone()
     {
         double w = Math.Max(0, _w.Value), h = Math.Max(0, _h.Value);
-        double s = IslandShapeGeometry.ShoulderX(new IslandSize(w, h, _r.Value), IslandLayout.ShoulderRadius);
-        // The sliver and the invisible «hidden» idle keep a pill-wide strip along the edge.
+        // The sliver and the invisible «hidden» idle keep a pill-wide strip from the screen edge down past the shape.
         if (_visual is { Mode: IslandMode.Hidden or IslandMode.Idle } && h < 10)
-            return new Rect(CenterX - IslandLayout.IdlePill.Width / 2, 0, IslandLayout.IdlePill.Width, 10);
-        return new Rect(CenterX - w / 2 - s, 0, w + 2 * s, h);
+            return new Rect(CenterX - IslandLayout.IdlePill.Width / 2, 0, IslandLayout.IdlePill.Width, TopGap + h + 10);
+        // From the screen edge: the transparent gap above the shape still catches hover, as when the island touched the edge.
+        return new Rect(CenterX - w / 2, 0, w, TopGap + h);
     }
 
     Rect BubbleRect(double inflate)
     {
-        var r = new Rect(_bubbleX.Value - 18, 0, 36, 36);
+        var r = new Rect(_bubbleX.Value - 18, TopGap, 36, 36);
         r.Inflate(inflate, inflate);
         return r;
     }
@@ -507,9 +513,10 @@ public sealed partial class IslandWindow : Window
     void ApplyShape()
     {
         double w = Math.Max(0, _w.Value);
-        var geometry = IslandShapeGeometry.Build(new IslandSize(w, _h.Value, _r.Value), CenterX, IslandLayout.ShoulderRadius);
+        var geometry = IslandShapeGeometry.Build(new IslandSize(w, _h.Value, _r.Value), CenterX);
         _shape.Data = geometry;
         _content.Clip = geometry;
+        _alertScale.CenterY = TopGap + Math.Max(0, _h.Value) / 2;   // the alert shake scales from the shape's center
 
         double shadow = _shadow.Value;
         if (_alerting) _shape.Effect = _alertFx;
@@ -527,7 +534,7 @@ public sealed partial class IslandWindow : Window
         _bubbleTransform.ScaleX = _bubbleTransform.ScaleY = scale;
         _bubbleIcon.Opacity = Math.Clamp((scale - 0.6) / 0.4, 0, 1);
         Canvas.SetLeft(_bubble, _bubbleX.Value - 18);
-        Canvas.SetTop(_bubble, 0);
+        Canvas.SetTop(_bubble, TopGap);
         if (scale < 0.02 && _bubbleScale.Target == 0) _bubble.Visibility = Visibility.Collapsed;
 
         PlaceDots();
@@ -541,7 +548,7 @@ public sealed partial class IslandWindow : Window
         _dots.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         var box = PrivacyDotsLayout.Dots(new IslandSize(Math.Max(0, _w.Value), h, 0), CenterX, _mic, _cam, _reserve);
         Canvas.SetLeft(_dots, box.Left);
-        Canvas.SetTop(_dots, box.Top);
+        Canvas.SetTop(_dots, TopGap + box.Top);
     }
 
     // ───────────────────────────── content ─────────────────────────────

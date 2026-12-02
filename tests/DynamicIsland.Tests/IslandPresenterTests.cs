@@ -68,7 +68,7 @@ public class IslandPresenterTests
         Assert.Equal(IslandMode.Compact, v.Mode);
         Assert.Equal(ActivityKind.Media, v.Content);
         Assert.Equal(ActivityKind.Agents, v.Bubble);
-        Assert.Equal(new IslandSize(350, 36, 16), v.Size);
+        Assert.Equal(new IslandSize(350, 36, 18), v.Size);
         Assert.Equal(200, C(In(ActivityKind.Media, compactWidth: 120)).Size.Width);
         Assert.Equal(420, C(In(ActivityKind.Media, compactWidth: 999)).Size.Width);
         Assert.Null(C(In(ActivityKind.Media)).Bubble);
@@ -79,7 +79,7 @@ public class IslandPresenterTests
     {
         var pill = C(In());
         Assert.Equal(IslandMode.Idle, pill.Mode);
-        Assert.Equal(new IslandSize(180, 30, 13), pill.Size);
+        Assert.Equal(new IslandSize(180, 30, 15), pill.Size);
         Assert.Null(pill.Content);
 
         var sliver = C(In(idle: IdleStyle.Sliver));

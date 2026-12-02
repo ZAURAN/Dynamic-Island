@@ -153,18 +153,18 @@ static class AgentViews
         return pill;
     }
 
-    /// <summary>Orange rim along the island's sides and bottom, pulsing on a 2 s cycle (drawn inside the shape).</summary>
-    public static FrameworkElement PulseRim(double bottomRadius)
+    /// <summary>Orange rim all around the island, pulsing on a 2 s cycle (drawn inside the shape).</summary>
+    public static FrameworkElement PulseRim(double radius)
     {
         var orange = AgentsFeature.Brush("OrangeBrush");
-        var corner = new CornerRadius(0, 0, bottomRadius, bottomRadius);
+        var corner = new CornerRadius(radius);
         var rim = new Grid
         {
             IsHitTestVisible = false,
             Children =
             {
-                new Border { BorderBrush = orange, BorderThickness = new Thickness(7, 0, 7, 7), CornerRadius = corner, Opacity = 0.22 },
-                new Border { BorderBrush = orange, BorderThickness = new Thickness(2, 0, 2, 2), CornerRadius = corner },
+                new Border { BorderBrush = orange, BorderThickness = new Thickness(7), CornerRadius = corner, Opacity = 0.22 },
+                new Border { BorderBrush = orange, BorderThickness = new Thickness(2), CornerRadius = corner },
             },
         };
         var pulse = new DoubleAnimation(1, 0.35, TimeSpan.FromSeconds(1))

@@ -11,4 +11,5 @@ public static class Priorities
                      MediaPlaying = 60, TimerRunning = 50, AgentDone = 40, MediaPaused = 20, None = 0;
 }
 
+/// <summary>Shape size in DIP; <c>BottomRadius</c> rounds all four corners (the name predates the floating capsule).</summary>
 public readonly record struct IslandSize(double Width, double Height, double BottomRadius);
