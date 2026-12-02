@@ -31,6 +31,8 @@ public sealed partial class IslandWindow : Window
     static double CenterX => IslandLayout.WindowSize.w / 2;
     // The window hangs from the monitor top; everything drawn sits TopGap lower, so the island floats below the edge.
     const double TopGap = IslandLayout.TopGap;
+    /// <summary>How far down from the monitor top a foreground window counts as under the island: the gap plus the compact height.</summary>
+    internal static double TuckProbeHeight => TopGap + IslandLayout.Compact(0).Height;
 
     readonly ActivityHub _hub;
     readonly IReadOnlyList<IIslandFeature> _features;
@@ -44,6 +46,8 @@ public sealed partial class IslandWindow : Window
     // Springs. Default feel 0.42 / 0.78; expand 0.38 / 0.72; collapse 0.34 / 0.86 (spec «Движение»).
     readonly Spring _w, _h, _r, _bubbleX, _bubbleScale;
     readonly Spring _shadow = new(0, 0.3, 1);
+    // Distance from the window top to the shape: TopGap, or 0 for the sliver tucked over a maximized window's tabs.
+    readonly Spring _gap = new(TopGap, 0.42, 0.78);
     readonly Func<double, bool> _frame;
 
     readonly Canvas _root = new();
@@ -111,10 +115,7 @@ public sealed partial class IslandWindow : Window
         _root.RenderTransform = _alertScale;
         _content.Width = Width;
         _content.Height = Height;
-        Canvas.SetTop(_shape, TopGap);
-        Canvas.SetTop(_content, TopGap);
-        Canvas.SetTop(_bubble, TopGap);
-        Canvas.SetTop(_dots, TopGap);
+        PlaceAtGap();
         _root.Children.Add(_shape);
         _root.Children.Add(_content);
 
@@ -315,9 +316,9 @@ public sealed partial class IslandWindow : Window
     {
         if (_foreground == null) return;
         SetHiddenByFullscreen(_settings().HideInFullscreen && _foreground.IsFullscreenOn(Monitor));
-        double compact = IslandLayout.Compact(double.MaxValue).Width, height = TopGap + IslandLayout.Compact(0).Height;
+        double compact = IslandLayout.Compact(double.MaxValue).Width;
         bool tucked = _settings().TuckOverWindows
-            && _foreground.IsUnderIsland(Monitor, (int)(compact / 2 * Monitor.DpiScale), (int)(height * Monitor.DpiScale));
+            && _foreground.IsUnderIsland(Monitor, (int)(compact / 2 * Monitor.DpiScale), (int)(TuckProbeHeight * Monitor.DpiScale));
         if (tucked != _tucked) { _tucked = tucked; Recompute(); }
     }
 
@@ -371,14 +372,14 @@ public sealed partial class IslandWindow : Window
         double w = Math.Max(0, _w.Value), h = Math.Max(0, _h.Value);
         // The sliver and the invisible «hidden» idle keep a pill-wide strip from the screen edge down past the shape.
         if (_visual is { Mode: IslandMode.Hidden or IslandMode.Idle } && h < 10)
-            return new Rect(CenterX - IslandLayout.IdlePill.Width / 2, 0, IslandLayout.IdlePill.Width, TopGap + h + 10);
+            return new Rect(CenterX - IslandLayout.IdlePill.Width / 2, 0, IslandLayout.IdlePill.Width, _gap.Value + h + 10);
         // From the screen edge: the transparent gap above the shape still catches hover, as when the island touched the edge.
-        return new Rect(CenterX - w / 2, 0, w, TopGap + h);
+        return new Rect(CenterX - w / 2, 0, w, _gap.Value + h);
     }
 
     Rect BubbleRect(double inflate)
     {
-        var r = new Rect(_bubbleX.Value - 18, TopGap, 36, 36);
+        var r = new Rect(_bubbleX.Value - 18, _gap.Value, 36, 36);
         r.Inflate(inflate, inflate);
         return r;
     }
@@ -439,7 +440,8 @@ public sealed partial class IslandWindow : Window
         _h.Target = v.Size.Height;
         _r.Target = v.Size.BottomRadius;
         _shadow.Target = v.Mode == IslandMode.Expanded ? 1 : 0;
-        if (prev == null && !keepTune) { _w.Snap(v.Size.Width); _h.Snap(v.Size.Height); _r.Snap(v.Size.BottomRadius); }
+        _gap.Target = _tucked && v.Mode == IslandMode.Idle ? 0 : TopGap;   // tucked sliver hugs the edge, clear of browser tabs
+        if (prev == null && !keepTune) { _w.Snap(v.Size.Width); _h.Snap(v.Size.Height); _r.Snap(v.Size.BottomRadius); _gap.Snap(_gap.Target); }
 
         UpdateBubble(v);
         UpdateContent(v, pages, snap: prev == null && !keepTune);
@@ -491,6 +493,7 @@ public sealed partial class IslandWindow : Window
         moving |= _bubbleX.Step(dt);
         moving |= _bubbleScale.Step(dt);
         moving |= _shadow.Step(dt);
+        moving |= _gap.Step(dt);
         moving |= _alert.Step(dt);
         _alertScale.ScaleX = _alertScale.ScaleY = _alert.Value;
         ApplyShape();
@@ -516,7 +519,8 @@ public sealed partial class IslandWindow : Window
         var geometry = IslandShapeGeometry.Build(new IslandSize(w, _h.Value, _r.Value), CenterX);
         _shape.Data = geometry;
         _content.Clip = geometry;
-        _alertScale.CenterY = TopGap + Math.Max(0, _h.Value) / 2;   // the alert shake scales from the shape's center
+        PlaceAtGap();
+        _alertScale.CenterY = _gap.Value + Math.Max(0, _h.Value) / 2;   // the alert shake scales from the shape's center
 
         double shadow = _shadow.Value;
         if (_alerting) _shape.Effect = _alertFx;
@@ -534,7 +538,6 @@ public sealed partial class IslandWindow : Window
         _bubbleTransform.ScaleX = _bubbleTransform.ScaleY = scale;
         _bubbleIcon.Opacity = Math.Clamp((scale - 0.6) / 0.4, 0, 1);
         Canvas.SetLeft(_bubble, _bubbleX.Value - 18);
-        Canvas.SetTop(_bubble, TopGap);
         if (scale < 0.02 && _bubbleScale.Target == 0) _bubble.Visibility = Visibility.Collapsed;
 
         PlaceDots();
@@ -548,7 +551,16 @@ public sealed partial class IslandWindow : Window
         _dots.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         var box = PrivacyDotsLayout.Dots(new IslandSize(Math.Max(0, _w.Value), h, 0), CenterX, _mic, _cam, _reserve);
         Canvas.SetLeft(_dots, box.Left);
-        Canvas.SetTop(_dots, TopGap + box.Top);
+        Canvas.SetTop(_dots, _gap.Value + box.Top);
+    }
+
+    void PlaceAtGap()
+    {
+        double gap = _gap.Value;
+        Canvas.SetTop(_shape, gap);
+        Canvas.SetTop(_content, gap);
+        Canvas.SetTop(_bubble, gap);
+        Canvas.SetTop(_dots, gap);                    // PlaceDots refines it when the dots show
     }
 
     // ───────────────────────────── content ─────────────────────────────

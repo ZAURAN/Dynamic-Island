@@ -237,7 +237,7 @@ public sealed class AgentsFeature : IIslandFeature
 
         var buttons = PermissionButtons(p.RequestId);
         buttons.VerticalAlignment = VerticalAlignment.Bottom;
-        var body = new Grid { Margin = new Thickness(18, 6, 18, 14), Children = { top, buttons } };
+        var body = new Grid { Margin = new Thickness(18, 8, 18, 14), Children = { top, buttons } };   // top clears the 7 DIP rim band
         top.VerticalAlignment = VerticalAlignment.Top;
 
         // the peek's padding is 18,10 — reach the shape's edges for the rim

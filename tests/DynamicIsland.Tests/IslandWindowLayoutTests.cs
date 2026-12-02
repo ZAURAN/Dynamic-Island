@@ -118,6 +118,77 @@ public sealed class IslandWindowLayoutTests
         });
     }
 
+    [Theory]
+    [InlineData(IdleStyle.Sliver, 5)]
+    [InlineData(IdleStyle.Hidden, 0)]
+    public void Sliver_and_hidden_idle_hover_strip_runs_from_the_screen_edge_past_the_shape(IdleStyle style, double h)
+    {
+        RunSta(() =>
+        {
+            if (Application.Current == null) new App().InitializeComponent();
+            var settings = new AppSettings { IdleStyle = style };
+            var window = new IslandWindow(new ActivityHub(), [new PageFeature()], () => settings);
+            try
+            {
+                window.RequestLayout();
+                Assert.Equal(new Rect(380 - 90, 0, 180, 8 + h + 10), Zone(window));
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Tuck_probe_covers_the_gap_and_the_compact_height()
+    {
+        Assert.Equal(8 + 36, IslandWindow.TuckProbeHeight);
+    }
+
+    [Fact]
+    public void Tucked_sliver_touches_the_screen_edge_and_untucking_springs_back_below_it()
+    {
+        RunSta(() =>
+        {
+            if (Application.Current == null) new App().InitializeComponent();
+            var settings = new AppSettings();
+            var window = new IslandWindow(new ActivityHub(), [new PageFeature()], () => settings);
+            try
+            {
+                var root = (Canvas)window.Content;
+                var tucked = typeof(IslandWindow).GetField("_tucked", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                window.RequestLayout();                       // idle pill, 8 DIP below the edge
+                tucked.SetValue(window, true);                // a maximized window reaches under the island
+                window.RequestLayout();
+                Settle(window);
+                Assert.Equal(IslandLayout.IdleSliver, window.Visual!.Size);
+                Assert.Equal(0, Canvas.GetTop(root.Children[0]), 2);   // the sliver sits on the edge, over no browser tab
+                Assert.Equal(0, Canvas.GetTop(root.Children[1]), 2);
+                Assert.Equal(new Rect(380 - 90, 0, 180, 5 + 10), Zone(window));
+
+                tucked.SetValue(window, false);
+                window.RequestLayout();
+                Frames(window)(1.0 / 60);
+                double mid = Canvas.GetTop(root.Children[0]);
+                Assert.InRange(mid, 0.01, 7.99);              // springs, does not jump
+                Settle(window);
+                Assert.Equal(8, Canvas.GetTop(root.Children[0]), 2);
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    static Rect Zone(IslandWindow w) =>
+        (Rect)typeof(IslandWindow).GetMethod("HoverZone", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(w, null)!;
+
+    static Func<double, bool> Frames(IslandWindow w) => (Func<double, bool>)typeof(IslandWindow)
+        .GetMethod("OnFrame", BindingFlags.Instance | BindingFlags.NonPublic)!
+        .CreateDelegate(typeof(Func<double, bool>), w);
+
+    static void Settle(IslandWindow w)
+    {
+        var frame = Frames(w);
+        for (int i = 0; i < 600 && frame(1.0 / 60); i++) { }
+    }
+
     static int ContentLayers(IslandWindow w) => ((Canvas)((Canvas)w.Content).Children[1]).Children.Count;
 
     // Window.Content is the root canvas; its second child is the clipped content canvas with the shown layer.
