@@ -40,6 +40,8 @@ Exe после сборки: `src\DynamicIsland\bin\Debug\net8.0-windows10.0.190
 - Команда хука Codex на Windows — `cmd.exe /d /c "… & exit /b 0"`, не `; exit 0` (`Core/Agents/CodexHooks.cs`); у Claude как раз `; exit 0`.
 - `RenderMode.SoftwareOnly` ради памяти < 150 МБ; не переключать без замера.
 - `tools/shot.ps1` снимает настоящий экран: в полноэкранной игре остров прячется. Снимок вне экрана — `RenderTargetBitmap` окна (см. `tests/DynamicIsland.Tests/Demo/DemoTourTests.cs`).
+- `TMP`/`TEMP` с кириллицей в пути роняют `ChatRunnerTests` (3 теста); при нехватке места на `C:` ставь `TMP`/`TEMP` на ASCII-папку на `E:`.
+- Снимки состояний без экрана: `DI_SHOT_DIR=<папка> dotnet test … --filter FullyQualifiedName~DemoTourTests` — PNG пишут `DemoTourTests`/`BlindFixShotTests`; `tools/shot.ps1` врёт, пока запущен установленный остров.
 - Тесты идут последовательно (`Extras/SequentialTests.cs`): весь прогон ~80 с, не включай параллельность.
 
 ## Окружение
