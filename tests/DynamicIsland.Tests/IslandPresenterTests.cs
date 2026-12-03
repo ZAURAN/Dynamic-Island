@@ -69,7 +69,7 @@ public class IslandPresenterTests
         Assert.Equal(ActivityKind.Media, v.Content);
         Assert.Equal(ActivityKind.Agents, v.Bubble);
         Assert.Equal(new IslandSize(350, 36, 18), v.Size);
-        Assert.Equal(200, C(In(ActivityKind.Media, compactWidth: 120)).Size.Width);
+        Assert.Equal(160, C(In(ActivityKind.Media, compactWidth: 120)).Size.Width);
         Assert.Equal(420, C(In(ActivityKind.Media, compactWidth: 999)).Size.Width);
         Assert.Null(C(In(ActivityKind.Media)).Bubble);
     }

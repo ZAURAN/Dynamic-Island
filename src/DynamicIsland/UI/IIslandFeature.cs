@@ -14,7 +14,7 @@ public interface IIslandFeature
     string Title { get; }                 // Russian tab name: «Музыка», «Агенты», «Спросить», «Таймер», «Полка»
     string Glyph { get; }                 // Segoe Fluent Icons code point for tab and bubble
     bool HasExpandedPage { get; }
-    double CompactContentWidth { get; }   // DIP, feeds IslandLayout.Compact (whole island width, clamped 200..420)
+    double CompactContentWidth { get; }   // DIP, feeds IslandLayout.Compact (whole island width, clamped 160..420)
     double ExpandedPageHeight { get; }    // DIP of the page area; the window adds its chrome (tabs, padding)
     FrameworkElement CreateCompactLeft();
     FrameworkElement CreateCompactRight();
