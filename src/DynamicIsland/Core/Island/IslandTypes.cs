@@ -2,7 +2,7 @@ namespace DynamicIsland.Core.Island;
 
 public enum IslandMode { Hidden, Idle, Compact, Peek, Expanded }
 
-public enum ActivityKind { Media, Agents, Timer, Shelf, Chat, Volume, Battery, Keyboard, Privacy, Onboarding }
+public enum ActivityKind { Media, Agents, Timer, Shelf, Chat, Volume, Battery, Keyboard, Privacy, Onboarding, Downloads }
 
 /// <summary>Compact presence priorities (spec, story 3).</summary>
 public static class Priorities

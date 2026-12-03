@@ -38,6 +38,7 @@ public sealed class FeatureToggles
     public bool Battery { get; set; } = true;
     public bool Keyboard { get; set; } = true;
     public bool Privacy { get; set; } = true;
+    public bool Downloads { get; set; } = true;
 
     /// <summary>Kind → toggle (interfaces «Feature composition»). Kinds without a toggle (Onboarding) are always on.</summary>
     public bool IsEnabled(ActivityKind kind) => kind switch
@@ -51,6 +52,7 @@ public sealed class FeatureToggles
         ActivityKind.Battery => Battery,
         ActivityKind.Keyboard => Keyboard,
         ActivityKind.Privacy => Privacy,
+        ActivityKind.Downloads => Downloads,
         _ => true,
     };
 }

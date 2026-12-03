@@ -119,7 +119,8 @@ public sealed class SettingsWindow : Window
             Row("Громкость", Toggle(f.VolumeHud, v => Apply(x => x.Features.VolumeHud = v))),
             Row("Батарея", Toggle(f.Battery, v => Apply(x => x.Features.Battery = v))),
             Row("Раскладка и Caps Lock", Toggle(f.Keyboard, v => Apply(x => x.Features.Keyboard = v))),
-            Row("Микрофон и камера", Toggle(f.Privacy, v => Apply(x => x.Features.Privacy = v)))));
+            Row("Микрофон и камера", Toggle(f.Privacy, v => Apply(x => x.Features.Privacy = v))),
+            Row("Загрузки", Toggle(f.Downloads, v => Apply(x => x.Features.Downloads = v)), "Готовый файл в папке «Загрузки»")));
 
         root.Children.Add(Section("ИИ-агенты", AgentRows(s)));
 

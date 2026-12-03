@@ -30,7 +30,7 @@ public sealed class DemoTourTests : IDisposable
     static readonly string[] Contract =
     [
         "idle", "sliver", "media", "media-peek", "media-expanded", "agents", "permission", "done", "chat", "timer",
-        "timer-done", "shelf", "volume", "battery", "layout", "privacy", "bubble", "onboarding",
+        "timer-done", "shelf", "volume", "battery", "download", "layout", "privacy", "bubble", "onboarding",
     ];
 
     [Fact]
@@ -202,6 +202,7 @@ public sealed class DemoTourTests : IDisposable
                 Assert.Equal((IslandMode.Expanded, ActivityKind.Shelf), (seen["shelf"].Mode, seen["shelf"].Content));
                 Assert.Equal((IslandMode.Peek, ActivityKind.Volume), (seen["volume"].Mode, seen["volume"].Content));
                 Assert.Equal((IslandMode.Peek, ActivityKind.Battery), (seen["battery"].Mode, seen["battery"].Content));
+                Assert.Equal((IslandMode.Peek, ActivityKind.Downloads), (seen["download"].Mode, seen["download"].Content));
                 Assert.Equal((IslandMode.Peek, ActivityKind.Keyboard), (seen["layout"].Mode, seen["layout"].Content));
                 Assert.Equal((IslandMode.Peek, ActivityKind.Privacy), (seen["privacy"].Mode, seen["privacy"].Content));
                 Assert.Equal(IslandMode.Compact, seen["bubble"].Mode);

@@ -103,3 +103,20 @@ public sealed class PrivacyParsingTests
         Assert.Null(app);
     }
 }
+
+public sealed class DownloadNamesTests
+{
+    [Theory]
+    [InlineData("report.pdf", true)]
+    [InlineData("setup.exe", true)]
+    [InlineData("Unconfirmed 123456.crdownload", false)]
+    [InlineData("video.mp4.part", false)]
+    [InlineData("archive.zip.PART", false)]
+    [InlineData("file.tmp", false)]
+    [InlineData("desktop.ini", false)]
+    [InlineData(".hidden", false)]
+    [InlineData("~$doc.docx", false)]
+    [InlineData("", false)]
+    public void Only_finished_files_count(string name, bool finished) =>
+        Assert.Equal(finished, DynamicIsland.Features.Downloads.DownloadNames.IsFinished(name));
+}

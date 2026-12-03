@@ -131,7 +131,7 @@ public sealed class SettingsWindowTests : IDisposable
             Pump();
 
             var switches = Descendants<ToggleSwitch>(w).ToList();
-            Assert.Equal(1 + 2 + 9 + 1 + 1, switches.Count);          // autostart, fullscreen + tuck, 9 activities, approvals, hotkey
+            Assert.Equal(1 + 2 + 10 + 1 + 1, switches.Count);         // autostart, fullscreen + tuck, 10 activities, approvals, hotkey
             var autostart = switches[0];
             Assert.True(autostart.IsChecked);
             autostart.IsChecked = false;                              // what a click does

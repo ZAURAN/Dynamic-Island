@@ -19,7 +19,7 @@ public static class DemoScenarios
     public static readonly IReadOnlyList<string> All =
     [
         "idle", "sliver", "media", "media-peek", "media-expanded", "agents", "permission", "done", "chat", "timer",
-        "timer-done", "shelf", "volume", "battery", "layout", "privacy", "bubble", "onboarding", "tour",
+        "timer-done", "shelf", "volume", "battery", "download", "layout", "privacy", "bubble", "onboarding", "tour",
     ];
 
     /// <summary>Shell scenarios: placeholder features only (shape, springs, transitions, hover).</summary>
