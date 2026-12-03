@@ -15,7 +15,7 @@ public static class IslandLayout
 
     public const double BubbleGap = 6, HoverMargin = 24;
 
-    public static IslandSize Compact(double contentWidth) => new(Math.Clamp(contentWidth, 160, 420), 36, 18);
+    public static IslandSize Compact(double contentWidth) => new(Math.Clamp(contentWidth, 140, 420), 36, 18);
 
     public static IslandSize Expanded(double pageHeight) => new(560, Math.Clamp(pageHeight, 200, 400), 36);
 
