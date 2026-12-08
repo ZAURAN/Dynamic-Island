@@ -92,3 +92,18 @@ pub trait Feature {
 
 ## Что построили таски
 <!-- дописывает оркестратор по INTERFACES из контрактов -->
+
+### Таск 01 (основа)
+- `rust/src/lib.rs` + `main.rs` (lib + bin `DynamicIsland`); `build.rs` + `app.rc` + `app.manifest`.
+- `trait Feature: Any` — kind, title, glyph, has_page, compact_width/page_height → f64, draw_compact(&mut Draw, left, right), draw_peek(d, r, &PeekPayload), draw_page(d, r), draw_bubble, on_pointer(&Pointer, Area) → bool, on_key(&Key), wants_focus, on_drop(&[PathBuf]), tick(Instant) → bool (каждые 50 мс и каждый кадр), handle_command_line(ctx), start/stop(ctx), demo(ctx, &str); у всех, кроме kind/title/glyph, есть умолчание. Начало координат Draw — левый верхний угол области; Pointer.pos в тех же координатах.
+- `Area{Compact,Peek,Page}`; `Pointer{kind: PointerKind{Move,Down,Up,Wheel(f64),Leave}, pos: Point}`; `Key{Down{vk,ctrl,shift,alt}, Char(char)}`.
+- `FeatureCtx` (Clone, UI-поток): hub() → RefMut<ActivityHub>, settings() → AppSettings (копия), update_settings(|s|), paths(), args(), is_demo(), poster() → Poster (Send: post(Job), post_feature::<T>(|f, ctx|)), post, visual(), visible_area(kind), service::<T>(make) → Rc<T>. `Job = Box<dyn FnOnce(&mut App) + Send>`.
+- `ActivityHub`: set_presence, presence, primary, secondary, request_peek(PeekRequest), dismiss_peek, current_peek, tick, changes, request_page, pulse, redraw. `PeekRequest{kind, key, duration, sticky, priority, payload}`, `PeekPayload::new(T)/none()/get::<T>()`.
+- `Draw`: text(s, Font, Rect, Rgba), text_width, icon(glyph, size, r, c), round, stroke_round, line, path(svg), image(id, bgra, w, h, r, radius), clip, alpha/clock/now/now_ms; `ui::widgets`: pill, pill_width, progress, check, circle, peek_texts + палитра.
+- `App`: open_settings, toggle_hidden, is_hidden_by_user, restart, quit, with_feature::<T>, drop_files, поля tray/settings_window; `app::with_app(f)`.
+- `shell`: `Tray::install(&App) → Option<Tray>`, `autostart::{set, is_set, command_line, apply(ctx)}`, `restart::{spawn, wait_for}`, `firstrun::run(&mut App)`; `settings_ui::open_or_focus(&mut App)`.
+- `app::settings`: `SettingsStore::new(path).load()/save(&mut)`, `AppSettings::ensure_token/normalize/port`; `app::instance::{mutex_name, acquire, notify_first}`; `agents::server::{start, serve_on, Link, Inbound::ShowSettings}` — сервер запускает App, не вишка.
+- `Kind` включает `Downloads`. HUD громкости — в `features/volume.rs`.
+- Ещё нет (таск 02): приём OLE drag&drop, отрисовка пульса и пузырька; правый клик пока выключает остров (до трея, таск 08).
+- Окно настроек (таск 09) после `update_settings` вызывает `app.after_event()` — иначе изменение не применится.
+- `start_server` и ветка `Inbound::ShowSettings` живут в `features/agents.rs` — таск 04 их сохраняет; результат `server::start` (порт занят) отдаётся таску 09 для статуса.
