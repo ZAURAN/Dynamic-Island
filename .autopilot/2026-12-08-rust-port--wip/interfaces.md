@@ -123,3 +123,32 @@ pub trait Feature {
 - `demo::feed(reg, ctx, scene)` — вишка добавляет свои сцены в своём `demo()`; `--shot`: 2×, фон #5B6B8C, 640 DIP — кадр как у C# DemoTourTests.
 - Окно: `WS_EX_LAYERED` + `WS_EX_TRANSPARENT` в режиме сквозных кликов — клики в прозрачной части проходят в окно под островом (проверено в песочнице). Кадры анимации — таймер 15 мс (синхронизацию с композитором делает таск 11); в покое кадров нет.
 - Правый клик по острову закрывает его — до трея (таск 08 заменяет).
+
+### Таск 06 (таймер, полка)
+- `features::timer::{TimerModel{duration(), remaining(now), is_running(now), is_finished(now), start(d, now), pause(now), resume(now), reset(), add(delta_secs, now)}, format(Duration) -> String}`; пресеты как в C#: 1/5/10/25/45 мин, −1/+1 мин.
+- `features::shelf::ShelfStore{MAX_ITEMS = 24, new(&Path), items(), add(&[String]), remove(&str), clear(), prune_missing() -> usize, is_gone(&str)}`; `shelf.json` — массив путей.
+- `platform::shellicons::icon(path, folder) -> Option<Rc<Icon{id, bgra, w, h}>>` (кэш по расширению); `platform::dragout::{data_object(&Path), drag_out(&Path)}`.
+- Сцены: timer, timer-expanded, timer-done, shelf, shelf-drop.
+
+### Таск 07 (чат)
+- `chat::hotkey::{ALL: [HotkeyChoice{id, mods, vk}; 4], find(Option<&str>), order(..), claim(..), active() -> Option<&'static HotkeyChoice>, is_busy(id) -> bool, status(&AppSettings) -> String, version() -> u64}`.
+- Окну настроек (таск 09): список `ALL`, у занятых «— занято» (`is_busy`); выбор — `ctx.update_settings(|s| s.chat_hotkey_combo = id)` (чат перерегистрирует за 50 мс в tick); строка под выбором — `status(&settings)` (тексты C#), перерисовка при смене `version()`.
+- `chat::runner::{CliLocator::{new, default_dirs, find}, command(path, args), install_hint(p), Runner::{new(cli, &AppPaths), is_available, run(...)}}`; `chat::ChatEvent`; `chat::input::TextInput`; `platform::hotkey::HotkeyService::{new, register(mods, vk, Fn), unregister}`; `platform::clipboard::{get_text, set_text}`.
+- Сборка: общий `rust/target` иногда держит запущенный тестовый exe (LNK1104) — тогда своя `CARGO_TARGET_DIR=E:\di-tmp-f1	gt-<таск>`.
+
+### Таски 03, 04, 11
+- `features::media::{shared_audio(ctx), Presence, page_texts, fraction_at, page_layout}`; `media::audio::{Audio::{set_volume, toggle_mute, follow_default}, OWN_CHANGE, WHEEL_STEP}`; `features::volume::VolumeFeature`.
+- `agents::connections::{Agent{Claude, Codex}, find_cli(name), search_dirs(), status(paths) -> Statuses{claude, codex}, Status{found, connected}.text(can_touch), can_touch(ctx, agent), port(ctx), connect/disconnect(ctx, agent) -> Result<(), String>}`; `Connections::get(ctx) -> Rc`: `toggle(ctx, agent)` (для переключателей настроек), `connect(ctx, agent)` (только подключает), `error()`, `show_codex_hint()`, `serial()`, `server() -> Option<(port, listening)>` (статус «порт занят» для окна настроек), `sync_port(ctx)`.
+- `OnboardingFeature::begin(ctx, claude_found, codex_found)` — вызывается сам при `firstRunDone = false`; таск 08 ставит только флаги и автозапуск.
+- `island::motion::Feel{response, damping}`: `snappy()` 0.32/0.86, `smooth()` 0.42/0.80, `gentle()` 0.50/0.76, `.reduced()`, `.pick(reduced)`; `Spring::with(v, feel)`, `tune(feel)`. Кадры — поток `DwmFlush` → `WM_APP+10`.
+- `island::layout::{SCALE_MIN, SCALE_MAX, clamp_scale, on_screen, gap, window}`; `AppSettings::island_scale` (JSON `islandScale`, пишется только ≠ 1); `Stage::set_scale(k)`; окно применяет масштаб на лету в `apply_settings`. Вишкам масштаб не нужен (рисуют в DIP); при надобности — `ctx.settings().island_scale`.
+- `--shot <png> "<сцена>@<k>~<ms>,<ms>,…"` — масштаб и серия кадров перехода.
+
+### Таск 05 (всплытия)
+- Общая рисовалка HUD: `features::battery::{Hud{glyph, accent, title, subtitle}, hud_peek(&Draw, Rect, &Hud), draw_hud(&Draw, Rect, &PeekPayload), show_hud(ctx, Kind, key, Duration, sticky, priority, Hud), BLUE}`.
+- `BatteryAlerts`, `keyboard::describe_layout`, `privacy::{find_active, app_name_from_key}`, `downloads::{is_finished, downloads_dir}`, `platform::power::{battery, PowerWatch}`, `platform::registry_watch::{subkeys, read_qword}`. Сцены: battery, battery-low, battery-critical, layout, layout-caps, privacy, download.
+
+### Таск 08 (оболочка)
+- `shell::autostart::{RUN_KEY, VALUE_NAME, command_line(&Path), run_key(&AppPaths), current(key), enable(key, &Path), disable(key), sync(..), is_set(), apply(&FeatureCtx)}` — окно настроек меняет только `update_settings(|s| s.autostart = v)`, применение в `after_event`.
+- `shell::firstrun::{complete, run}` — первый запуск сохраняет загруженное значение `autostart` (умолчание true). **`install.ps1 -NoAutostart` (таск 10) должен записать `"autostart": false` в `%APPDATA%\DynamicIsland\settings.json` до запуска.**
+- `shell::restart::{args_for, spawn, wait_for}` (флаг `--wait-pid`, ждёт ≤ 15 с); `shell::tray::{Tray::install, hide_text}`; правый клик по острову ничего не делает (меню в трее).
