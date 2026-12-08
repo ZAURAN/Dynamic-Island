@@ -118,11 +118,8 @@ impl FrameCount {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
-        // ponytail: right click quits until the tray menu (task 08) exists
-        WM_RBUTTONUP => {
-            with_app(|app| app.quit());
-            return LRESULT(0);
-        }
+        // as in C#: a right click on the island does nothing — the menu is the tray icon's
+        WM_RBUTTONUP => return LRESULT(0),
         // Alt+F4 in focus mode must not end the program: only `App::quit` does
         WM_CLOSE => return LRESULT(0),
         WM_DESTROY => {
