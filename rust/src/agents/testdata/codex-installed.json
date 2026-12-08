@@ -1,0 +1,42 @@
+{
+  "description": "мои хуки",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python guard.py",
+            "commandWindows": "py guard.py",
+            "timeout": 9
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "matcher": "apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo «свой»",
+            "statusMessage": "проверяю"
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "curl.exe -s --connect-timeout 1 -m 320 --data-binary \"@-\" http://127.0.0.1:51234/di-hook/codex/0123456789abcdef0123456789abcdef ; exit 0",
+            "commandWindows": "cmd.exe /d /c \"curl.exe -s --connect-timeout 1 -m 320 --data-binary @- http://127.0.0.1:51234/di-hook/codex/0123456789abcdef0123456789abcdef & exit /b 0\"",
+            "timeout": 330
+          }
+        ]
+      }
+    ],
+    "Stop": []
+  }
+}

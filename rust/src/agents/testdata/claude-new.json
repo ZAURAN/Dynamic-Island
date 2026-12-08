@@ -1,0 +1,95 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "curl.exe -s -o NUL --connect-timeout 1 -m 2 --data-binary \"@-\" http://127.0.0.1:47823/di-hook/claude/0123456789abcdef0123456789abcdef ; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "curl.exe -s -o NUL --connect-timeout 1 -m 2 --data-binary \"@-\" http://127.0.0.1:47823/di-hook/claude/0123456789abcdef0123456789abcdef ; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "curl.exe -s -o NUL --connect-timeout 1 -m 2 --data-binary \"@-\" http://127.0.0.1:47823/di-hook/claude/0123456789abcdef0123456789abcdef ; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "curl.exe -s -o NUL --connect-timeout 1 -m 2 --data-binary \"@-\" http://127.0.0.1:47823/di-hook/claude/0123456789abcdef0123456789abcdef ; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "curl.exe -s -o NUL --connect-timeout 1 -m 2 --data-binary \"@-\" http://127.0.0.1:47823/di-hook/claude/0123456789abcdef0123456789abcdef ; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "curl.exe -s -o NUL --connect-timeout 1 -m 2 --data-binary \"@-\" http://127.0.0.1:47823/di-hook/claude/0123456789abcdef0123456789abcdef ; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "curl.exe -s -o NUL --connect-timeout 1 -m 2 --data-binary \"@-\" http://127.0.0.1:47823/di-hook/claude/0123456789abcdef0123456789abcdef ; exit 0",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "curl.exe -s --connect-timeout 1 -m 320 --data-binary \"@-\" http://127.0.0.1:47823/di-hook/claude/0123456789abcdef0123456789abcdef ; exit 0",
+            "timeout": 330
+          }
+        ]
+      }
+    ]
+  }
+}

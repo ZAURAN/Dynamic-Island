@@ -1,0 +1,43 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm test:*)"
+    ],
+    "deny": []
+  },
+  "env": {
+    "GREETING": "Привет <мир> & \"кавычки\"",
+    "RATIO": 1.50,
+    "BIG": 12345678901234567890
+  },
+  "model": "opus",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo pre",
+            "timeout": 7
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "notify-send done"
+          }
+        ]
+      }
+    ],
+    "SubagentStop": []
+  },
+  "statusLine": {
+    "type": "command",
+    "command": "status.sh"
+  }
+}

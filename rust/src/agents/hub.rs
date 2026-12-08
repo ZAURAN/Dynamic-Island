@@ -1,7 +1,9 @@
 //! Claude Code / Codex sessions as the island tracks them: pure logic, UI thread only. Port of `Core/Agents`.
 
 use std::collections::{HashMap, HashSet};
+use super::server::Inbound;
 use std::sync::mpsc::Sender;
+use std::time::Instant;
 
 pub const PRIORITY_PERMISSION: i32 = 100;
 pub const PRIORITY_WORKING: i32 = 70;
@@ -155,6 +157,9 @@ pub struct Hub {
     // one Codex session reaches the hub from rollout files and from the hook; these join the two
     file_cwd: HashMap<String, Option<String>>,
     alias: HashMap<String, String>,
+    // the island's own chat workspace: its sessions never show
+    ignored_dirs: Vec<String>,
+    ignored: HashSet<(Provider, String)>,
 }
 
 impl Hub {
@@ -205,10 +210,17 @@ impl Hub {
     }
 
     fn apply_inner(&mut self, e: Event) {
-        if e.session.is_empty() {
+        if e.session.is_empty() || self.ignored.contains(&(e.provider, e.session.clone())) {
             return;
         }
         let found = self.find(e.provider, &e.session);
+        if e.cwd.as_deref().is_some_and(|c| self.is_ignored_dir(c)) {
+            self.ignored.insert((e.provider, e.session.clone()));
+            if let Some(i) = found {
+                self.remove(i);
+            }
+            return;
+        }
         if e.kind == Kind::SessionEnd {
             if let Some(i) = found {
                 self.remove(i);
@@ -287,6 +299,10 @@ impl Hub {
     /// Shows the request; `answer` gets the decision. A second request of a session waits until the first is answered.
     pub fn request_permission(&mut self, p: Permission, answer: Sender<Decision>) {
         let key = (p.provider, p.session.clone());
+        if self.ignored.contains(&key) {
+            _ = answer.send(Decision::Terminal);
+            return;
+        }
         let i = self.find(p.provider, &p.session).unwrap_or_else(|| self.insert(p.provider, &p.session, State::Starting, p.at));
         let s = &mut self.sessions[i];
         if s.cwd.is_none() {
@@ -329,6 +345,46 @@ impl Hub {
         }
         if let Some(next) = self.waiting.iter().find(|x| x.key == w.key).map(|x| x.request.clone()) {
             self.show(i, next);
+        }
+    }
+
+    /// Sessions in `cwd` or below never show (the island's own chat workspace); ones already there leave.
+    pub fn ignore_cwd(&mut self, cwd: &str) {
+        let dir = normalize(cwd);
+        if dir.is_empty() || self.ignored_dirs.contains(&dir) {
+            return;
+        }
+        self.ignored_dirs.push(dir);
+        let gone: Vec<(Provider, String)> = self.sessions.iter().filter(|s| s.cwd.as_deref().is_some_and(|c| self.is_ignored_dir(c))).map(|s| (s.provider, s.id.clone())).collect();
+        for key in gone {
+            if let Some(i) = self.find(key.0, &key.1) {
+                self.remove(i);
+            }
+            self.ignored.insert(key);
+        }
+    }
+
+    fn is_ignored_dir(&self, cwd: &str) -> bool {
+        let dir = normalize(cwd);
+        self.ignored_dirs.iter().any(|d| dir == *d || dir.strip_prefix(d.as_str()).is_some_and(|rest| rest.starts_with('\\')))
+    }
+
+    /// The hook server's news, on the UI thread. A permission gets buttons only when `can_show` (the island is on screen and
+    /// answers in the island are on) and the hook still waits; else the agent asks in its terminal and the row says so.
+    pub fn receive(&mut self, m: Inbound, can_show: bool) {
+        match m {
+            Inbound::Ask { event, permission, answer, deadline } => {
+                if can_show && Instant::now() < deadline {
+                    self.request_permission(permission, answer);
+                } else {
+                    self.apply(event);
+                    _ = answer.send(Decision::Terminal);
+                }
+            }
+            Inbound::Hook(e) => self.apply(e),
+            Inbound::File(e) => self.apply_from_file(e),
+            Inbound::Cancel(id) => self.resolve(id, Decision::Terminal),
+            Inbound::ShowSettings => {}
         }
     }
 
@@ -495,118 +551,337 @@ fn first_line(text: &str) -> Option<String> {
     text.split('\n').map(|l| l.trim().trim_start_matches(['#', '*', '>', '-', ' '])).find(|l| !l.is_empty()).map(str::to_string)
 }
 
+/// Absolute, backslashes, no trailing one, lower case (Windows paths compare case-insensitively).
+pub(crate) fn normalize(path: &str) -> String {
+    let p = path.trim();
+    if p.is_empty() {
+        return String::new();
+    }
+    let full = std::path::absolute(p).map_or_else(|_| p.to_string(), |a| a.to_string_lossy().into_owned());
+    full.replace('/', "\\").trim_end_matches('\\').to_lowercase()
+}
+
 fn same_dir(a: Option<&str>, b: Option<&str>) -> bool {
     let norm = |p: &str| p.replace('/', "\\").trim_end_matches('\\').to_lowercase();
     matches!((a, b), (Some(a), Some(b)) if norm(a) == norm(b))
 }
 
 
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
+    use std::sync::mpsc::{self, Receiver};
 
-    fn ev(id: &str, kind: Kind, at: i64) -> Event {
-        Event { provider: Provider::Claude, session: id.into(), kind, at, cwd: Some("C:\\p\\demo".into()), tool: None, action: None, message: None }
+    const T0: i64 = 1_794_052_800_000; // 2026-11-07 12:00 UTC
+    const MIN: i64 = 60_000;
+
+    fn ev(id: &str, kind: Kind, at_sec: f64, cwd: Option<&str>) -> Event {
+        Event { provider: Provider::Claude, session: id.into(), kind, at: T0 + (at_sec * 1000.0) as i64, cwd: cwd.map(Into::into), tool: None, action: None, message: None }
     }
 
-    fn perm(id: u64, session: &str) -> Permission {
-        Permission { request_id: id, provider: Provider::Claude, session: session.into(), tool: "Bash".into(), action: "Запускает x".into(), at: 1, cwd: None }
+    fn send(h: &mut Hub, id: &str, kind: Kind, at_sec: f64) {
+        h.apply(ev(id, kind, at_sec, Some("C:\\dev\\app")));
     }
+
+    fn perm(session: &str, request: u64) -> Permission {
+        Permission { request_id: request, provider: Provider::Claude, session: session.into(), tool: "Bash".into(), action: "Запускает npm test".into(), at: T0, cwd: None }
+    }
+
+    fn ask(h: &mut Hub, p: Permission) -> Receiver<Decision> {
+        let (tx, rx) = mpsc::channel();
+        h.request_permission(p, tx);
+        rx
+    }
+
+    fn only(h: &Hub) -> &Session {
+        let all = h.sessions();
+        assert_eq!(all.len(), 1, "one session");
+        all[0]
+    }
+
+    /// The permission peeks raised since the last call (C# `PermissionRaised`).
+    fn raised(h: &mut Hub) -> Vec<u64> {
+        h.drain_peeks().into_iter().filter_map(|op| match op {
+            PeekOp::Show { payload: AgentPeek::Permission(p), .. } => Some(p.request_id),
+            _ => None,
+        }).collect()
+    }
+
+    // ───────── AgentHubTests ─────────
 
     #[test]
-    fn a_turn_runs_and_completes_with_one_done_peek() {
+    fn a_turn_moves_through_the_states() {
         let mut h = Hub::default();
-        h.apply(ev("a", Kind::PromptSubmitted, 10));
-        assert_eq!(h.presence(), PRIORITY_WORKING);
+        send(&mut h, "a", Kind::SessionStart, 0.0);
+        assert_eq!((only(&h).state, only(&h).project()), (State::Starting, "app".to_string()));
+        send(&mut h, "a", Kind::PromptSubmitted, 5.0);
+        assert_eq!((only(&h).state, only(&h).turn_started), (State::Thinking, T0 + 5000));
+        h.apply(Event { action: Some("Правит App.cs".into()), ..ev("a", Kind::ToolStarted, 6.0, Some("C:\\dev\\app")) });
+        assert_eq!((only(&h).state, only(&h).action.as_deref()), (State::RunningTool, Some("Правит App.cs")));
+        send(&mut h, "a", Kind::ToolFinished, 7.0);
+        assert_eq!(only(&h).state, State::Thinking);
         h.drain_peeks();
-        h.apply(Event { message: Some("# Готово\nещё".into()), ..ev("a", Kind::Stopped, 20) });
-        let ops = h.drain_peeks();
-        assert_eq!(ops.len(), 1);
-        assert!(matches!(&ops[0], PeekOp::Show { payload: AgentPeek::Done { project, subtitle }, .. } if project == "demo" && subtitle == "Готово"));
-        assert!(h.drain_peeks().is_empty());
-        h.apply(ev("a", Kind::SessionEnd, 30));
+        h.apply(Event { message: Some("Готово, всё зелёное".into()), ..ev("a", Kind::Stopped, 9.0, Some("C:\\dev\\app")) });
+        assert_eq!((only(&h).state, only(&h).last_message.as_deref()), (State::Done, Some("Готово, всё зелёное")));
+        let done: Vec<PeekOp> = h.drain_peeks();
+        assert!(matches!(done.as_slice(), [PeekOp::Show { payload: AgentPeek::Done { project, subtitle }, .. }] if project == "app" && subtitle == "Готово, всё зелёное"), "{done:?}");
+        send(&mut h, "a", Kind::WaitingInput, 70.0);
+        assert_eq!((only(&h).state, only(&h).last_event), (State::WaitingInput, T0 + 70_000));
+        send(&mut h, "a", Kind::SessionEnd, 80.0);
         assert!(h.is_empty());
     }
 
     #[test]
-    fn permission_answers_only_its_own_request_and_queues_the_next() {
+    fn sessions_are_ordered_permission_working_input_done_and_drive_presence() {
         let mut h = Hub::default();
-        let (tx1, rx1) = mpsc::channel();
-        let (tx2, rx2) = mpsc::channel();
-        h.request_permission(perm(1, "a"), tx1);
-        h.request_permission(perm(2, "a"), tx2);
-        assert_eq!(h.sessions()[0].pending.as_ref().unwrap().request_id, 1);
-        let shown = h.drain_peeks();
-        assert_eq!(shown.len(), 1);
-        h.resolve(1, Decision::Allow);
-        assert_eq!(rx1.try_recv(), Ok(Decision::Allow));
-        assert!(rx2.try_recv().is_err());
-        assert_eq!(h.sessions()[0].pending.as_ref().unwrap().request_id, 2);
-        let ops = h.drain_peeks();
-        assert!(ops.contains(&PeekOp::Dismiss("agents-perm:1".into())));
-        assert!(ops.iter().any(|o| matches!(o, PeekOp::Show { key, .. } if key == "agents-perm:2")));
-        h.resolve(2, Decision::Deny);
-        assert_eq!(rx2.try_recv(), Ok(Decision::Deny));
-        assert_eq!(h.sessions()[0].state, State::Thinking);
-    }
-
-    #[test]
-    fn a_session_that_moves_on_releases_its_requests_to_the_terminal() {
-        let mut h = Hub::default();
-        let (tx, rx) = mpsc::channel();
-        h.request_permission(perm(1, "a"), tx);
-        h.apply(ev("a", Kind::Stopped, 9));
-        assert_eq!(rx.try_recv(), Ok(Decision::Terminal));
-        assert!(h.sessions()[0].pending.is_none());
-    }
-
-    #[test]
-    fn terminal_answer_keeps_waiting_state() {
-        let mut h = Hub::default();
-        let (tx, _rx) = mpsc::channel();
-        h.request_permission(perm(1, "a"), tx);
-        h.resolve(1, Decision::Terminal);
+        send(&mut h, "done", Kind::Stopped, 1.0);
+        assert_eq!(h.presence(), PRIORITY_DONE);
+        h.apply(ev("input", Kind::WaitingInput, 2.0, Some("C:\\dev\\b")));
+        h.apply(ev("work", Kind::ToolStarted, 3.0, Some("C:\\dev\\c")));
+        assert_eq!(h.presence(), PRIORITY_WORKING);
+        h.apply(ev("perm", Kind::NeedsPermissionInTerminal, 4.0, Some("C:\\dev\\d")));
+        let ids: Vec<&str> = h.sessions().iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["perm", "work", "input", "done"]);
+        assert_eq!(h.presence(), PRIORITY_PERMISSION);
         assert_eq!(h.sessions()[0].state, State::WaitingPermission);
     }
 
     #[test]
-    fn sweep_removes_silent_and_finished_sessions_but_not_pending_ones() {
-        let mut h = Hub::default();
-        h.apply(ev("work", Kind::PromptSubmitted, 0));
-        h.apply(ev("done", Kind::Stopped, 0));
-        let (tx, _rx) = mpsc::channel();
-        h.request_permission(perm(1, "ask"), tx);
-        assert!(h.sweep(DONE_LIMIT_MS));
-        assert_eq!(h.sessions().len(), 2);
-        h.sweep(SILENT_LIMIT_MS);
-        assert_eq!(h.sessions().len(), 1);
-        assert_eq!(h.sessions()[0].id, "ask");
+    fn no_sessions_no_presence() {
+        assert_eq!(Hub::default().presence(), 0);
     }
 
     #[test]
-    fn order_puts_permission_first() {
+    fn permission_resolved_by_the_user_reaches_the_caller() {
         let mut h = Hub::default();
-        h.apply(ev("done", Kind::Stopped, 1));
-        h.apply(ev("work", Kind::PromptSubmitted, 1));
-        let (tx, _rx) = mpsc::channel();
-        h.request_permission(perm(1, "ask"), tx);
+        send(&mut h, "a", Kind::ToolStarted, 1.0);
+        h.drain_peeks();
+        let rx = ask(&mut h, perm("a", 1));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(raised(&mut h), [1]);
+        assert_eq!((only(&h).state, only(&h).pending.as_ref().map(|p| p.request_id)), (State::WaitingPermission, Some(1)));
+        h.resolve(1, Decision::Allow);
+        assert_eq!(rx.try_recv(), Ok(Decision::Allow));
+        assert_eq!((only(&h).state, only(&h).pending.is_none()), (State::RunningTool, true));
+    }
+
+    #[test]
+    fn a_second_request_of_the_same_session_waits_and_shows_only_after_the_first_is_answered() {
+        let mut h = Hub::default();
+        send(&mut h, "a", Kind::ToolStarted, 1.0);
+        h.drain_peeks();
+        let a = ask(&mut h, perm("a", 1));
+        let b = ask(&mut h, Permission { action: "Правит B.cs".into(), ..perm("a", 2) });
+        assert_eq!(only(&h).pending.as_ref().map(|p| p.request_id), Some(1), "B never replaces what the user is reading");
+        assert_eq!(only(&h).action.as_deref(), Some("Запускает npm test"));
+        assert_eq!(raised(&mut h), [1]);
+        h.resolve(1, Decision::Allow);
+        assert_eq!(a.try_recv(), Ok(Decision::Allow));
+        assert!(b.try_recv().is_err());
+        assert_eq!(only(&h).pending.as_ref().map(|p| p.request_id), Some(2), "now B, raised anew");
+        assert_eq!((only(&h).state, only(&h).action.as_deref()), (State::WaitingPermission, Some("Правит B.cs")));
+        assert_eq!(raised(&mut h), [2]);
+        h.resolve(2, Decision::Deny);
+        assert_eq!(b.try_recv(), Ok(Decision::Deny));
+        assert!(only(&h).pending.is_none());
+    }
+
+    #[test]
+    fn a_queued_request_that_times_out_goes_to_the_terminal_without_touching_the_shown_one() {
+        let mut h = Hub::default();
+        let a = ask(&mut h, perm("a", 1));
+        let b = ask(&mut h, perm("a", 2));
+        h.resolve(2, Decision::Terminal); // the server's deadline for B: Inbound::Cancel
+        assert_eq!(b.try_recv(), Ok(Decision::Terminal));
+        assert_eq!(only(&h).pending.as_ref().map(|p| p.request_id), Some(1));
+        h.resolve(1, Decision::Allow);
+        assert_eq!(a.try_recv(), Ok(Decision::Allow));
+        assert!(only(&h).pending.is_none(), "B is gone, nothing to show");
+    }
+
+    #[test]
+    fn permission_falls_back_to_terminal_on_timeout() {
+        let mut h = Hub::default();
+        let rx = ask(&mut h, perm("a", 1));
+        h.resolve(1, Decision::Terminal); // timeout
+        assert_eq!(rx.try_recv(), Ok(Decision::Terminal));
+        assert!(only(&h).pending.is_none());
+        assert_eq!(only(&h).state, State::WaitingPermission, "the agent now asks in its terminal");
+        h.resolve(1, Decision::Allow); // too late: ignored
+        assert!(only(&h).pending.is_none());
+        assert_eq!(only(&h).state, State::WaitingPermission);
+    }
+
+    #[test]
+    fn permission_falls_back_to_terminal_on_cancel() {
+        let mut h = Hub::default();
+        let rx = ask(&mut h, perm("a", 1));
+        h.receive(Inbound::Cancel(1), true); // the hook gave up (connection closed)
+        assert_eq!(rx.try_recv(), Ok(Decision::Terminal));
+    }
+
+    #[test]
+    fn stop_while_waiting_releases_the_request() {
+        let mut h = Hub::default();
+        let rx = ask(&mut h, perm("a", 1));
+        send(&mut h, "a", Kind::Stopped, 2.0);
+        assert_eq!(rx.try_recv(), Ok(Decision::Terminal));
+        assert_eq!((only(&h).state, only(&h).pending.is_none()), (State::Done, true));
+    }
+
+    #[test]
+    fn sweep_drops_silent_sessions_after_15_minutes_and_done_after_5() {
+        let mut h = Hub::default();
+        send(&mut h, "work", Kind::ToolStarted, 0.0);
+        h.apply(ev("input", Kind::WaitingInput, 0.0, Some("C:\\b")));
+        h.apply(ev("done", Kind::Stopped, 0.0, Some("C:\\c")));
+        h.sweep(T0 + 49 * MIN / 10);
+        assert_eq!(h.sessions().len(), 3);
+        h.sweep(T0 + 5 * MIN);
         let ids: Vec<&str> = h.sessions().iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(ids, ["ask", "work", "done"]);
+        assert_eq!(ids, ["work", "input"]);
+        h.sweep(T0 + 149 * MIN / 10);
+        assert_eq!(h.sessions().len(), 2);
+        h.sweep(T0 + 15 * MIN);
+        assert!(h.is_empty());
     }
 
     #[test]
-    fn codex_hook_session_folds_the_file_session_of_its_folder() {
+    fn sessions_in_an_ignored_folder_never_appear() {
         let mut h = Hub::default();
-        let file = Event { provider: Provider::Codex, ..ev("file", Kind::SessionStart, 1) };
-        h.apply_from_file(file.clone());
-        let (tx, _rx) = mpsc::channel();
-        h.request_permission(Permission { provider: Provider::Codex, cwd: Some("c:/P/demo/".into()), ..perm(1, "hook") }, tx);
-        assert_eq!(h.sessions().len(), 1);
-        assert_eq!(h.sessions()[0].id, "hook");
-        h.apply_from_file(Event { kind: Kind::PromptSubmitted, ..file });
-        assert_eq!(h.sessions().len(), 1);
-        assert!(h.sessions()[0].pending.is_none());
+        h.ignore_cwd("C:\\Users\\me\\AppData\\Local\\DynamicIsland\\chat-workspace\\");
+        h.apply(ev("chat", Kind::SessionStart, 0.0, Some("c:\\users\\me\\appdata\\local\\dynamicisland\\Chat-Workspace")));
+        h.apply(ev("chat", Kind::PromptSubmitted, 1.0, None)); // later events without cwd stay hidden
+        h.apply(ev("sub", Kind::ToolStarted, 1.0, Some("C:\\Users\\me\\AppData\\Local\\DynamicIsland\\chat-workspace\\x")));
+        h.apply(ev("near", Kind::ToolStarted, 1.0, Some("C:\\Users\\me\\AppData\\Local\\DynamicIsland\\chat-workspace2")));
+        assert_eq!(only(&h).id, "near");
+        let rx = ask(&mut h, perm("chat", 1));
+        assert_eq!(rx.try_recv(), Ok(Decision::Terminal));
+        assert_eq!(only(&h).id, "near");
     }
 
+    #[test]
+    fn ignoring_a_folder_removes_sessions_already_there() {
+        let mut h = Hub::default();
+        h.apply(ev("a", Kind::ToolStarted, 0.0, Some("D:\\work\\ws")));
+        h.ignore_cwd("D:\\work\\ws");
+        assert!(h.is_empty());
+    }
+
+    #[test]
+    fn same_id_from_two_providers_are_two_sessions() {
+        let mut h = Hub::default();
+        send(&mut h, "x", Kind::ToolStarted, 0.0);
+        h.apply(Event { provider: Provider::Codex, ..ev("x", Kind::ToolStarted, 0.0, Some("C:\\dev\\app")) });
+        assert_eq!(h.sessions().len(), 2);
+    }
+
+    // ───────── what pops up ─────────
+
+    #[test]
+    fn a_turn_gives_one_done_peek_and_a_waiting_session_one_notice() {
+        let mut h = Hub::default();
+        send(&mut h, "a", Kind::PromptSubmitted, 0.0);
+        h.drain_peeks();
+        h.apply(Event { message: Some("# Готово\nещё".into()), ..ev("a", Kind::Stopped, 1.0, None) });
+        let ops = h.drain_peeks();
+        assert!(matches!(ops.as_slice(), [PeekOp::Show { payload: AgentPeek::Done { subtitle, .. }, priority: PRIORITY_DONE, sticky: false, .. }] if subtitle == "Готово"));
+        assert!(h.drain_peeks().is_empty());
+        h.apply(ev("a", Kind::NeedsPermissionInTerminal, 2.0, None));
+        let ops = h.drain_peeks();
+        assert!(matches!(ops.as_slice(), [PeekOp::Show { payload: AgentPeek::Notice { warning: true, title, .. }, .. }] if title == "Нужно разрешение · app"));
+        let (tx, _rx) = mpsc::channel();
+        h.request_permission(perm("a", 7), tx);
+        h.drain_peeks();
+        h.resolve(7, Decision::Allow);
+        assert!(h.drain_peeks().contains(&PeekOp::Dismiss("agents-perm:7".into())));
+    }
+
+    // ───────── CodexSessionJoinTests ─────────
+
+    const REPO: &str = "C:\\Projects\\Ракета";
+    const OTHER: &str = "C:\\Projects\\api";
+
+    fn file(h: &mut Hub, id: &str, kind: Kind, sec: f64, cwd: Option<&str>) {
+        h.apply_from_file(Event { provider: Provider::Codex, ..ev(id, kind, sec, cwd) });
+    }
+
+    fn hook(h: &mut Hub, id: &str, cwd: Option<&str>, sec: f64, request: u64) -> Receiver<Decision> {
+        let p = Permission { provider: Provider::Codex, session: id.into(), at: T0 + (sec * 1000.0) as i64, cwd: cwd.map(Into::into), ..perm(id, request) };
+        ask(h, p)
+    }
+
+    #[test]
+    fn a_permission_born_session_is_named_by_the_hook_cwd() {
+        let mut h = Hub::default();
+        let _rx = hook(&mut h, "h1", Some(REPO), 1.0, 1);
+        assert_eq!(only(&h).project(), "Ракета");
+    }
+
+    #[test]
+    fn same_id_from_file_and_hook_is_one_session() {
+        let mut h = Hub::default();
+        file(&mut h, "s1", Kind::SessionStart, 0.0, Some(REPO));
+        file(&mut h, "s1", Kind::PromptSubmitted, 1.0, None);
+        let _rx = hook(&mut h, "s1", Some(REPO), 2.0, 1);
+        let s = only(&h);
+        assert_eq!((s.state, s.project().as_str(), s.pending.is_some()), (State::WaitingPermission, "Ракета", true));
+    }
+
+    #[test]
+    fn hook_with_another_id_folds_the_file_session_of_the_same_folder_into_it() {
+        let mut h = Hub::default();
+        file(&mut h, "file-1", Kind::SessionStart, 0.0, Some(REPO));
+        file(&mut h, "file-1", Kind::PromptSubmitted, 1.0, None);
+        file(&mut h, "other", Kind::SessionStart, 0.0, Some(OTHER));
+        let _rx = hook(&mut h, "hook-1", Some(REPO), 2.0, 1);
+        assert_eq!(h.sessions().len(), 2);
+        let s = h.sessions().into_iter().find(|s| s.cwd.as_deref() == Some(REPO)).unwrap();
+        assert_eq!((s.id.as_str(), s.state), ("hook-1", State::WaitingPermission));
+        h.resolve(1, Decision::Allow);
+        h.apply_from_file(Event { provider: Provider::Codex, action: Some("Запускает npm test".into()), ..ev("file-1", Kind::ToolFinished, 3.0, None) });
+        file(&mut h, "file-1", Kind::Stopped, 4.0, None);
+        assert_eq!(h.sessions().len(), 2);
+        assert_eq!(h.sessions().into_iter().find(|s| s.cwd.as_deref() == Some(REPO)).unwrap().state, State::Done);
+    }
+
+    #[test]
+    fn file_with_another_id_joins_the_hook_session_of_the_same_folder() {
+        let mut h = Hub::default();
+        let _rx = hook(&mut h, "hook-1", Some(REPO), 1.0, 1);
+        file(&mut h, "file-1", Kind::SessionStart, 2.0, Some(REPO));
+        h.apply_from_file(Event { provider: Provider::Codex, action: Some("Запускает npm test".into()), ..ev("file-1", Kind::ToolStarted, 3.0, None) });
+        let s = only(&h);
+        assert_eq!((s.id.as_str(), s.pending.is_some()), ("hook-1", true));
+    }
+
+    #[test]
+    fn two_file_sessions_in_one_folder_stay_two() {
+        let mut h = Hub::default();
+        file(&mut h, "a", Kind::SessionStart, 0.0, Some(REPO));
+        file(&mut h, "a", Kind::PromptSubmitted, 1.0, None);
+        file(&mut h, "b", Kind::SessionStart, 2.0, Some(REPO));
+        file(&mut h, "b", Kind::PromptSubmitted, 3.0, None);
+        let mut ids: Vec<&str> = h.sessions().iter().map(|s| s.id.as_str()).collect();
+        ids.sort();
+        assert_eq!(ids, ["a", "b"]);
+    }
+
+    #[test]
+    fn an_ambiguous_folder_is_not_guessed() {
+        let mut h = Hub::default();
+        file(&mut h, "a", Kind::SessionStart, 0.0, Some(REPO));
+        file(&mut h, "b", Kind::SessionStart, 1.0, Some(REPO));
+        let _rx = hook(&mut h, "hook-1", Some(REPO), 2.0, 1);
+        assert_eq!(h.sessions().len(), 3);
+    }
+
+    #[test]
+    fn claude_sessions_are_never_joined_with_codex() {
+        let mut h = Hub::default();
+        h.apply(ev("c1", Kind::PromptSubmitted, 0.0, Some(REPO)));
+        file(&mut h, "file-1", Kind::SessionStart, 1.0, Some(REPO));
+        assert_eq!(h.sessions().len(), 2);
+    }
 }

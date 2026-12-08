@@ -2,6 +2,7 @@
 
 use super::hub::{Decision, Event, Kind, Permission, Provider};
 use super::mapper;
+use crate::app::log;
 use serde_json::Value;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -24,7 +25,8 @@ pub fn now_ms() -> i64 {
 pub enum Inbound {
     Hook(Event),
     File(Event),
-    Ask { event: Event, permission: Permission, answer: Sender<Decision> },
+    /// A PermissionRequest: buttons until `deadline` (the server answers «terminal» then, whatever the UI thread does).
+    Ask { event: Event, permission: Permission, answer: Sender<Decision>, deadline: Instant },
     Cancel(u64),
     ShowSettings,
 }
@@ -197,11 +199,17 @@ fn handle(stream: &mut TcpStream, token: &str, link: &Link, timeout: Duration) -
         return Ok((400, ""));
     }
     let Some(event) = mapper::map_hook(provider, &payload, now_ms()) else { return Ok((200, "")) };
+    if !matches!(event.kind, Kind::ToolStarted | Kind::ToolFinished) {
+        log::info(format!("hook {} {:?} session={}", provider.name(), event.kind, event.session.chars().take(8).collect::<String>()));
+    }
     if event.kind != Kind::PermissionRequested {
         link.send(Inbound::Hook(event)); // queued before we answer: the hub sees events in arrival order
         return Ok((200, ""));
     }
-    Ok((200, mapper::permission_response(ask(stream, event, link, timeout))))
+    let tool = event.tool.clone().unwrap_or_default();
+    let decision = ask(stream, event, link, timeout);
+    log::info(format!("permission {} {tool} → {decision:?}", provider.name()));
+    Ok((200, mapper::permission_response(decision)))
 }
 
 /// Waits for the user. The hook gives up (timeout, Esc) by closing the connection: then the island stops asking too.
@@ -219,8 +227,8 @@ fn ask(stream: &mut TcpStream, event: Event, link: &Link, timeout: Duration) -> 
         cwd: event.cwd.clone(),
     };
     let (answer, rx) = mpsc::channel();
-    link.send(Inbound::Ask { event, permission, answer });
     let deadline = Instant::now() + timeout;
+    link.send(Inbound::Ask { event, permission, answer, deadline });
     loop {
         match rx.recv_timeout(Duration::from_millis(250)) {
             Ok(d) => return d,
@@ -251,36 +259,274 @@ fn closed(stream: &TcpStream) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::hooks::tests::{run_shell, TOKEN};
+    use crate::agents::hooks::codex_hooks;
+    use crate::agents::hub::{AgentPeek, Hub, PeekOp, State};
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use std::sync::Mutex;
+
+    /// The hub on its own «UI» thread, fed by the server like the app's feature (`Hub::receive`).
+    struct Ui {
+        port: u16,
+        hub: Arc<Mutex<Hub>>,
+        can_show: Arc<AtomicBool>,
+        hang: Arc<Mutex<()>>,
+        raised: Arc<Mutex<Vec<u64>>>,
+        terminal_like: Arc<AtomicUsize>,
+        settings_shown: Arc<AtomicUsize>,
+    }
+
+    fn ui(timeout: Duration) -> Ui {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = mpsc::channel::<Inbound>();
+        serve_on(listener, TOKEN.into(), Link::new(move |m| _ = tx.send(m)), timeout);
+        let u = Ui {
+            port,
+            hub: Arc::default(),
+            can_show: Arc::new(AtomicBool::new(true)),
+            hang: Arc::default(),
+            raised: Arc::default(),
+            terminal_like: Arc::default(),
+            settings_shown: Arc::default(),
+        };
+        let (hub, can_show, hang, raised, terminal_like, shown) = (u.hub.clone(), u.can_show.clone(), u.hang.clone(), u.raised.clone(), u.terminal_like.clone(), u.settings_shown.clone());
+        thread::spawn(move || {
+            for m in rx {
+                let _busy = hang.lock().unwrap();
+                if matches!(m, Inbound::ShowSettings) {
+                    shown.fetch_add(1, Ordering::SeqCst);
+                    continue;
+                }
+                let mut h = hub.lock().unwrap();
+                h.receive(m, can_show.load(Ordering::SeqCst));
+                if h.sessions().iter().any(|s| s.state == State::WaitingPermission && s.pending.is_none()) {
+                    terminal_like.fetch_add(1, Ordering::SeqCst);
+                }
+                for op in h.drain_peeks() {
+                    if let PeekOp::Show { payload: AgentPeek::Permission(p), .. } = op {
+                        raised.lock().unwrap().push(p.request_id);
+                    }
+                }
+            }
+        });
+        u
+    }
+
+    impl Ui {
+        fn url(&self, provider: &str, token: &str) -> String {
+            format!("/di-hook/{provider}/{token}")
+        }
+
+        fn connect(&self, path: &str, body: &str) -> TcpStream {
+            let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port)).unwrap();
+            write!(s, "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            s
+        }
+
+        /// (status code, body)
+        fn post(&self, path: &str, body: &str) -> (u16, String) {
+            reply(self.connect(path, body))
+        }
+
+        /// Waits up to 5 s for `f` on the hub to say yes.
+        fn until(&self, f: impl Fn(&Hub) -> bool) -> bool {
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(5) {
+                if f(&self.hub.lock().unwrap()) {
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            false
+        }
+
+        fn next_raised(&self) -> u64 {
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(5) {
+                if let Some(id) = self.raised.lock().unwrap().first() {
+                    return *id;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            panic!("no permission raised");
+        }
+    }
+
+    fn reply(mut s: TcpStream) -> (u16, String) {
+        let mut text = String::new();
+        s.read_to_string(&mut text).unwrap();
+        let status = text.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+        (status, text.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default())
+    }
+
+    fn event(name: &str, extra: &str) -> String {
+        format!(r#"{{"session_id":"s-1","cwd":"C:\\dev\\app","hook_event_name":"{name}"{extra}}}"#)
+    }
+
+    const PERMISSION: &str = r#","tool_name":"Bash","tool_input":{"command":"npm test"}"#;
+
+    // ───────── HookServerTests ─────────
 
     #[test]
-    fn routes_check_token_and_method() {
+    fn event_answers_200_with_empty_body_at_once_and_reaches_the_hub() {
+        let u = ui(Duration::from_secs(60));
+        let started = Instant::now();
+        let r = u.post(&u.url("claude", TOKEN), &event("PreToolUse", r#","tool_name":"Edit","tool_input":{"file_path":"C:\\a\\App.cs"}"#));
+        assert_eq!(r, (200, String::new()));
+        assert!(started.elapsed() < Duration::from_millis(1500), "{:?}", started.elapsed());
+        assert!(u.until(|h| h.sessions().first().and_then(|s| s.action.as_deref()) == Some("Правит App.cs")));
+    }
+
+    #[test]
+    fn codex_route_is_accepted_too() {
+        let u = ui(Duration::from_secs(60));
+        assert_eq!(u.post(&u.url("codex", TOKEN), &event("SessionStart", "")).0, 200);
+        assert!(u.until(|h| h.sessions().first().map(|s| s.provider) == Some(Provider::Codex)));
+    }
+
+    #[test]
+    fn permission_waits_for_the_island_and_returns_the_decision() {
+        for (decision, behavior) in [(Decision::Allow, "allow"), (Decision::Deny, "deny")] {
+            let u = ui(Duration::from_secs(60));
+            let s = u.connect(&u.url("claude", TOKEN), &event("PermissionRequest", PERMISSION));
+            let id = u.next_raised();
+            assert_eq!(u.hub.lock().unwrap().sessions()[0].action.as_deref(), Some("Запускает npm test"));
+            thread::sleep(Duration::from_millis(200));
+            s.set_nonblocking(true).unwrap();
+            assert!((&s).read(&mut [0u8; 1]).is_err(), "answered before the user decided");
+            s.set_nonblocking(false).unwrap();
+            u.hub.lock().unwrap().resolve(id, decision);
+            let (status, body) = reply(s);
+            let v: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!((status, v["hookSpecificOutput"]["hookEventName"].as_str(), v["hookSpecificOutput"]["decision"]["behavior"].as_str()), (200, Some("PermissionRequest"), Some(behavior)));
+        }
+    }
+
+    #[test]
+    fn permission_answered_in_the_island_never_looks_like_waiting_in_the_terminal() {
+        let u = ui(Duration::from_secs(60));
+        let s = u.connect(&u.url("claude", TOKEN), &event("PermissionRequest", PERMISSION));
+        let id = u.next_raised();
+        u.hub.lock().unwrap().resolve(id, Decision::Allow);
+        reply(s);
+        assert_eq!(u.terminal_like.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn permission_with_island_answers_off_or_a_hidden_island_returns_empty_at_once() {
+        let u = ui(Duration::from_secs(60));
+        u.can_show.store(false, Ordering::SeqCst);
+        let started = Instant::now();
+        assert_eq!(u.post(&u.url("claude", TOKEN), &event("PermissionRequest", PERMISSION)), (200, String::new()));
+        assert!(started.elapsed() < Duration::from_millis(1500), "{:?}", started.elapsed());
+        assert!(u.until(|h| h.sessions().first().map(|s| s.state) == Some(State::WaitingPermission)), "still shown as «waiting in the terminal»");
+        assert!(u.raised.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn permission_is_answered_by_the_deadline_even_when_the_ui_thread_hangs() {
+        let u = ui(Duration::from_secs(1)); // the app clamps to 15..300 s; the rule is the same
+        let started = Instant::now();
+        let (status, body) = {
+            let _hang = u.hang.lock().unwrap(); // UI thread stuck
+            u.post(&u.url("claude", TOKEN), &event("PermissionRequest", PERMISSION))
+        };
+        assert_eq!((status, body.as_str()), (200, ""), "empty = the agent's own terminal dialog");
+        assert!(started.elapsed() >= Duration::from_secs(1), "cut the approval window short: {:?}", started.elapsed());
+        assert!(u.until(|h| h.sessions().first().map(|s| s.state) == Some(State::WaitingPermission)));
+        thread::sleep(Duration::from_millis(100));
+        assert!(u.raised.lock().unwrap().is_empty(), "late UI work shows «waiting in the terminal», never buttons nobody waits for");
+    }
+
+    #[test]
+    fn hook_giving_up_releases_the_island_request() {
+        let u = ui(Duration::from_secs(60));
+        let s = u.connect(&u.url("claude", TOKEN), &event("PermissionRequest", PERMISSION));
+        u.next_raised();
+        drop(s); // curl killed by the hook timeout / Esc
+        assert!(u.until(|h| h.sessions().first().is_some_and(|s| s.pending.is_none())));
+    }
+
+    #[test]
+    fn wrong_token_is_403_and_garbage_is_400_with_empty_bodies() {
+        let u = ui(Duration::from_secs(60));
+        assert_eq!(u.post(&u.url("claude", "ffffffffffffffffffffffffffffffff"), &event("Stop", "")), (403, String::new()));
+        assert_eq!(u.post(&u.url("claude", TOKEN), "{not json"), (400, String::new()));
+        assert_eq!(u.post("/elsewhere", "{}").0, 404);
+        thread::sleep(Duration::from_millis(100));
+        assert!(u.hub.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn show_settings_route_calls_back() {
+        let u = ui(Duration::from_secs(60));
+        assert_eq!(u.post(&format!("/di-hook/app/{TOKEN}/show-settings"), "").0, 200);
+        assert_eq!(u.post("/di-hook/app/bad/show-settings", "").0, 403);
+        let started = Instant::now();
+        while u.settings_shown.load(Ordering::SeqCst) == 0 && started.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(u.settings_shown.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn expect_100_continue_is_answered_so_curl_does_not_stall() {
+        let u = ui(Duration::from_secs(60));
+        let body = event("PostToolUse", &format!(r#","tool_name":"Write","tool_input":{{"content":"{}"}}"#, "x".repeat(4000)));
+        let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, u.port)).unwrap();
+        write!(s, "POST /di-hook/claude/{TOKEN} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nExpect: 100-continue\r\n\r\n", body.len()).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut first = [0u8; 25];
+        s.read_exact(&mut first).unwrap();
+        assert_eq!(&first, b"HTTP/1.1 100 Continue\r\n\r\n");
+        s.write_all(body.as_bytes()).unwrap();
+        assert_eq!(reply(s).0, 200);
+    }
+
+    #[test]
+    fn busy_port_makes_start_return_false() {
+        let u = ui(Duration::from_secs(60));
+        assert!(!start(u.port, TOKEN.into(), Link::new(|_| {}), Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn route_table_checks_token_and_method() {
         assert_eq!(route("POST", "/di-hook/claude/tok", "tok"), (Some(Route::Hook(Provider::Claude)), 200));
         assert_eq!(route("POST", "/di-hook/codex/tok?x=1", "tok"), (Some(Route::Hook(Provider::Codex)), 200));
         assert_eq!(route("POST", "/di-hook/app/tok/show-settings", "tok"), (Some(Route::ShowSettings), 200));
-        assert_eq!(route("POST", "/di-hook/app/bad/show-settings", "tok").1, 403);
-        assert_eq!(route("POST", "/di-hook/claude/bad", "tok").1, 403);
         assert_eq!(route("GET", "/di-hook/claude/tok", "tok").1, 405);
-        assert_eq!(route("POST", "/other", "tok").1, 404);
     }
+
+    // ───────── CodexHooksTests: the real command against the real server ─────────
 
     #[test]
-    fn show_settings_route_reaches_the_ui_thread_on_an_ephemeral_port() {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let (tx, rx) = mpsc::channel();
-        let tx = std::sync::Mutex::new(tx);
-        serve_on(listener, "tok".into(), Link::new(move |m| _ = tx.lock().unwrap().send(matches!(m, Inbound::ShowSettings))), Duration::from_secs(1));
-        let post = |path: &str| {
-            let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-            write!(s, "POST {path} HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n").unwrap();
-            let mut reply = String::new();
-            s.read_to_string(&mut reply).unwrap();
-            reply
-        };
-        assert!(post("/di-hook/app/bad/show-settings").starts_with("HTTP/1.1 403"));
-        assert!(rx.try_recv().is_err());
-        assert!(post("/di-hook/app/tok/show-settings").starts_with("HTTP/1.1 200"));
-        assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(true));
+    fn codex_permission_through_the_hook_server_gets_the_island_answer_only_after_a_click() {
+        const PAYLOAD: &str = r#"{"session_id":"019a0000-0000-7000-8000-00000000c0de","turn_id":"t-1","transcript_path":null,"cwd":"C:\\Проекты\\billing","hook_event_name":"PermissionRequest","model":"gpt-5.5","permission_mode":"default","tool_name":"Bash","tool_input":{"command":"cargo test","description":"run the tests"}}"#;
+        for click in [true, false] {
+            let u = ui(Duration::from_secs(60));
+            u.can_show.store(click, Ordering::SeqCst); // no click possible (island hidden): the server must not wait
+            let command = codex_hooks(u.port, TOKEN)[0].command_windows.clone().unwrap();
+            let run = thread::spawn(move || run_shell("powershell", &command, PAYLOAD));
+            if click {
+                let id = u.next_raised();
+                {
+                    let h = u.hub.lock().unwrap();
+                    let s = &h.sessions()[0];
+                    assert_eq!((s.provider, s.action.as_deref(), s.project().as_str()), (Provider::Codex, Some("Запускает cargo test"), "billing"));
+                }
+                thread::sleep(Duration::from_millis(300));
+                assert!(!run.is_finished(), "answered before the click");
+                u.hub.lock().unwrap().resolve(id, Decision::Allow); // what a full click on «Разрешить» does
+            }
+            let (exit, stdout) = run.join().unwrap();
+            assert_eq!(exit, 0);
+            if click {
+                let v: Value = serde_json::from_str(&stdout).unwrap();
+                assert_eq!((v["hookSpecificOutput"]["hookEventName"].as_str(), v["hookSpecificOutput"]["decision"]["behavior"].as_str()), (Some("PermissionRequest"), Some("allow")));
+            } else {
+                assert_eq!(stdout.trim(), "");
+            }
+        }
     }
-
 }

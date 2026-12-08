@@ -3,10 +3,11 @@
 
 use super::{priority, Area, Feature, FeatureCtx, IslandMode, Kind, PeekPayload, PeekRequest, Pointer, PointerKind};
 use crate::agents::codex::Watcher;
-use crate::agents::hooks::{self, CODEX_TRUST_HINT};
+use crate::agents::connections::{self, Agent, Connections};
 use crate::agents::hub::{AgentPeek, Decision, Event, Hub, Kind as EventKind, PeekOp, Permission, Provider, Session, State};
 use crate::agents::server::{self, now_ms, Inbound, Link};
 use crate::app::log;
+use crate::app::settings::IdleStyle;
 use crate::ui::render::{Draw, Font, Rect, Rgba};
 use crate::ui::widgets::{self, BUTTON_FILL, GRAY_TINT, GREEN, ORANGE, RED, SECONDARY, SEPARATOR, WHITE};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -83,21 +84,24 @@ pub fn agents_height(hub: &Hub) -> f64 {
 fn pill_rects(d: &Draw, x: f64, y: f64) -> [Rect; 3] {
     let mut x = x;
     PILLS.map(|(label, _)| {
-        let r = Rect { x, y, w: widgets::pill_width(d, label), h: 28.0 };
+        let r = Rect { x, y, w: d.text_width(label, Font::Compact) + 28.0, h: 28.0 };
         x += r.w + 8.0;
         r
     })
 }
 
+/// Semibold labels, «Разрешить» orange with black text (C# chips).
 fn pills(d: &Draw, rects: &[Rect; 3]) {
     for (i, r) in rects.iter().enumerate() {
-        widgets::pill(d, *r, PILLS[i].0, i == 0);
+        let (fill, fg) = if i == 0 { (ORANGE, widgets::BLACK) } else { (BUTTON_FILL, WHITE) };
+        d.round(*r, r.h / 2.0, fill);
+        d.text(PILLS[i].0, Font::Compact, Rect { x: r.x + 14.0, w: r.w - 28.0, ..*r }, fg);
     }
 }
 
-/// Claude starburst (coral) or Codex mark (white); working, the star turns and breathes.
+/// Claude starburst (coral) or Codex mark (white); working, the star turns and breathes (not with reduced motion).
 fn glyph(d: &Draw, provider: Provider, working: bool, x: f64, cy: f64, size: f64) {
-    let (angle, scale) = if working { glyph_motion(d.clock) } else { (0.0, 1.0) };
+    let (angle, scale) = if working && !crate::ui::stage::reduced_motion() { glyph_motion(d.clock) } else { (0.0, 1.0) };
     let (mark, c) = if provider == Provider::Codex { (PATH_CODEX, CODEX) } else { (PATH_CLAUDE, CLAUDE) };
     d.path(mark, (x + size / 2.0, cy), size * scale, angle, c);
 }
@@ -109,36 +113,70 @@ struct RowHit {
     pills: Option<([Rect; 3], u64)>,
 }
 
+/// A permission button answers only a full click: pressed and released on it, the press at least 0.4 s after the buttons
+/// appeared — a press that opened the island, or a button that appeared under the cursor, never counts (C# `FullClick`).
+#[derive(Default)]
+pub struct FullClick {
+    shown_at: Option<Instant>,
+    armed: bool,
+}
+
+impl FullClick {
+    pub fn shown(&mut self, now: Instant) {
+        (self.shown_at, self.armed) = (Some(now), false);
+    }
+
+    pub fn hidden(&mut self) {
+        (self.shown_at, self.armed) = (None, false);
+    }
+
+    pub fn press(&mut self, now: Instant) -> bool {
+        self.armed = self.shown_at.is_some_and(|t| now.saturating_duration_since(t) >= ARM_DELAY);
+        self.armed
+    }
+
+    pub fn release(&mut self, inside: bool) -> bool {
+        std::mem::take(&mut self.armed) && inside
+    }
+
+    pub fn cancel(&mut self) {
+        self.armed = false;
+    }
+}
+
 pub struct AgentsFeature {
     ctx: FeatureCtx,
     hub: Hub,
     running: bool,
     watcher: Option<Arc<AtomicBool>>,
     scroll: f64,
-    buttons_since: Instant,
+    click: FullClick,
     pending_ids: Vec<u64>,
-    armed: Option<(u64, Decision)>,
+    pressed: Option<(u64, Decision)>,
     rows: Vec<RowHit>,
     seen_visual: (IslandMode, Option<Kind>),
     swept_at: Instant,
     shown_second: i64,
 }
 
-/// Starts the hook server for the whole app (hooks, and `show-settings` from a second launch). A busy port: logged, the island runs without hooks.
+/// Starts the hook server for the whole app (hooks, and `show-settings` from a second launch). A busy port: logged, the
+/// island runs without hooks, `Connections::server()` tells the settings window.
 pub fn start_server(ctx: &FeatureCtx) {
     let s = ctx.settings();
-    let port = ctx.args().port.unwrap_or(s.port());
+    let port = connections::port(ctx);
     let poster = ctx.poster();
     let link = Link::new(move |m| match m {
         Inbound::ShowSettings => poster.post(Box::new(|app| app.open_settings())),
         m => poster.post_feature::<AgentsFeature>(move |f, ctx| f.inbound(m, ctx)),
     });
     let timeout = Duration::from_secs(s.approval_timeout_sec.clamp(15, 300) as u64);
-    if server::start(port, s.hook_token.clone(), link, timeout) {
+    let listening = server::start(port, s.hook_token.clone(), link, timeout);
+    if listening {
         log::info(format!("hook server on 127.0.0.1:{port}"));
     } else {
         log::warn(format!("port {port} is busy: agent hooks won't reach the island"));
     }
+    Connections::get(ctx).set_server(port, listening);
 }
 
 impl AgentsFeature {
@@ -149,9 +187,9 @@ impl AgentsFeature {
             running: false,
             watcher: None,
             scroll: 0.0,
-            buttons_since: Instant::now(),
+            click: FullClick::default(),
             pending_ids: Vec::new(),
-            armed: None,
+            pressed: None,
             rows: Vec::new(),
             seen_visual: (IslandMode::Idle, None),
             swept_at: Instant::now(),
@@ -161,23 +199,16 @@ impl AgentsFeature {
 
     /// News from the hook server and the Codex watcher.
     pub fn inbound(&mut self, m: Inbound, ctx: &FeatureCtx) {
-        match m {
-            Inbound::Ask { event, permission, answer } => {
-                if self.running && ctx.settings().approvals_in_island && ctx.visual().mode != IslandMode::Hidden {
-                    self.hub.request_permission(permission, answer);
-                } else {
-                    if self.running {
-                        self.hub.apply(event); // shown as «waiting in the terminal»
-                    }
-                    _ = answer.send(Decision::Terminal);
-                }
+        if !self.running {
+            if let Inbound::Ask { answer, .. } = m {
+                _ = answer.send(Decision::Terminal); // «Агенты» off: the agent asks in its terminal
             }
-            _ if !self.running => return,
-            Inbound::Hook(e) => self.hub.apply(e),
-            Inbound::File(e) => self.hub.apply_from_file(e),
-            Inbound::Cancel(id) => self.hub.resolve(id, Decision::Terminal),
-            Inbound::ShowSettings => {}
+            return;
         }
+        let s = ctx.settings();
+        // hidden by the user or a fullscreen app: nobody can click (the Hidden idle style still shows activity)
+        let shown = ctx.visual().mode != IslandMode::Hidden || s.idle_style == IdleStyle::Hidden;
+        self.hub.receive(m, s.approvals_in_island && shown);
         self.sync();
     }
 
@@ -194,9 +225,13 @@ impl AgentsFeature {
         }
         let ids: Vec<u64> = self.hub.sessions().iter().filter_map(|s| s.pending.as_ref().map(|p| p.request_id)).collect();
         if ids != self.pending_ids {
+            if ids.is_empty() {
+                self.click.hidden();
+            } else {
+                self.click.shown(Instant::now()); // new buttons count their own 0.4 s
+            }
             self.pending_ids = ids;
-            self.buttons_since = Instant::now();
-            self.armed = None;
+            self.pressed = None;
         }
         self.scroll = self.scroll.min(self.max_scroll());
         let presence = self.hub.presence();
@@ -216,8 +251,10 @@ impl AgentsFeature {
         let v = self.ctx.visual();
         if (v.mode, v.content) != self.seen_visual {
             self.seen_visual = (v.mode, v.content);
-            self.buttons_since = Instant::now();
-            self.armed = None;
+            if !self.pending_ids.is_empty() {
+                self.click.shown(Instant::now());
+            }
+            self.pressed = None;
             self.scroll = 0.0;
         }
     }
@@ -234,12 +271,13 @@ impl AgentsFeature {
     fn rim(&self, d: &mut Draw, r: Rect, radius: f64, inset: f64, width: f64, alpha: f32) {
         let a = d.alpha;
         d.alpha = a * alpha;
-        // the top edge sits above the clip: an orange rim along the sides and the bottom, inside the shape
-        d.stroke_round(Rect { x: r.x + inset, y: r.y - radius, w: r.w - 2.0 * inset, h: r.h - inset + radius }, (radius - inset).max(1.0), width, ORANGE);
+        // an orange rim all around, inside the shape (C# permission peek)
+        d.stroke_round(Rect { x: r.x + inset, y: r.y + inset, w: r.w - 2.0 * inset, h: r.h - 2.0 * inset }, (radius - inset).max(1.0), width, ORANGE);
         d.alpha = a;
     }
 
-    fn demo_hub() -> (Hub, Permission) {
+    /// The C# `ApplyDemo` sessions of a scene.
+    fn demo_hub(scenario: &str) -> Hub {
         let now = now_ms();
         let e = |provider, id: &str, kind, ago: i64, cwd: Option<&str>, action: Option<&str>, message: Option<&str>| Event {
             provider,
@@ -251,18 +289,32 @@ impl AgentsFeature {
             action: action.map(Into::into),
             message: message.map(Into::into),
         };
+        const ANSWER: &str = "Готово: все 34 теста прошли, сборка зелёная. Обновил README, поправил отступы в шапке лендинга и добавил тёмную тему.";
+        let c = Provider::Claude;
         let mut hub = Hub::default();
-        hub.apply(e(Provider::Claude, "island", EventKind::PromptSubmitted, 134, Some("C:\\Projects\\dynamic-island"), None, None));
-        hub.apply(e(Provider::Claude, "island", EventKind::ToolStarted, 3, None, Some("Правит IslandWindow.cs"), None));
-        hub.apply(e(Provider::Codex, "billing", EventKind::PromptSubmitted, 71, Some("C:\\Projects\\billing"), None, None));
-        hub.apply(e(Provider::Codex, "billing", EventKind::ToolStarted, 2, None, Some("Запускает cargo test"), None));
-        hub.apply(e(Provider::Claude, "landing", EventKind::Stopped, 58, Some("C:\\Projects\\landing"), None, Some("Готово: все 34 теста прошли, сборка зелёная. Обновил README, поправил отступы в шапке лендинга и добавил тёмную тему.")));
-        let p = Permission { request_id: 1, provider: Provider::Claude, session: "island".into(), tool: "Bash".into(), action: "Запускает npm test".into(), at: now, cwd: None };
-        let (tx, rx) = mpsc::channel();
-        std::mem::forget(rx);
-        hub.request_permission(p.clone(), tx);
-        hub.drain_peeks();
-        (hub, p)
+        hub.apply(e(c, "demo-island", EventKind::PromptSubmitted, 134, Some("C:\\Projects\\dynamic-island"), None, None));
+        hub.apply(e(c, "demo-island", EventKind::ToolStarted, 3, None, Some("Правит IslandWindow.cs"), None));
+        match scenario {
+            "agents" | "agents-compact" | "bubble" => {
+                hub.apply(e(c, "demo-landing", EventKind::PromptSubmitted, 300, Some("C:\\Projects\\landing"), None, None));
+                hub.apply(e(c, "demo-landing", EventKind::Stopped, 58, None, None, Some(ANSWER)));
+                hub.apply(e(c, "demo-api", EventKind::PromptSubmitted, 400, Some("C:\\Projects\\api"), None, None));
+                hub.apply(e(c, "demo-api", EventKind::WaitingInput, 100, None, None, None));
+            }
+            "permission" => {
+                let p = Permission { request_id: 1, provider: c, session: "demo-island".into(), tool: "Bash".into(), action: "Запускает npm test".into(), at: now, cwd: None };
+                let (tx, rx) = mpsc::channel();
+                std::mem::forget(rx);
+                hub.request_permission(p, tx);
+            }
+            "done" => {
+                hub.apply(e(c, "demo-landing", EventKind::PromptSubmitted, 90, Some("C:\\Projects\\landing"), None, None));
+                hub.drain_peeks();
+                hub.apply(e(c, "demo-landing", EventKind::Stopped, 0, None, None, Some(ANSWER)));
+            }
+            _ => {}
+        }
+        hub
     }
 }
 
@@ -342,7 +394,7 @@ impl Feature for AgentsFeature {
                 let title = if p.action.is_empty() { "Нужно разрешение" } else { &p.action };
                 d.text(title, Font::PeekTitle, Rect { x: left + 42.0, y: 9.0, w: right - 18.0 - project_w - 8.0 - left - 42.0, h: 22.0 }, WHITE);
                 d.text(&project, Font::PeekSub, Rect { x: right - 18.0 - project_w, y: 9.0, w: project_w, h: 22.0 }, SECONDARY);
-                pills(d, &pill_rects(d, left + 18.0, r.bottom() - 9.0 - 28.0));
+                pills(d, &pill_rects(d, left + 18.0, r.bottom() - 14.0 - 28.0));
             }
             Some(AgentPeek::Done { project, subtitle }) => {
                 widgets::circle(d, left + 18.0, cy, 44.0, GREEN);
@@ -386,16 +438,17 @@ impl Feature for AgentsFeature {
                 let cy = y + 8.0 + 20.0;
                 glyph(d, p.provider, p.state.working(), x, cy, 18.0);
                 let mut text_right = right - 36.0;
+                d.round(Rect { x: right - 28.0, y: y + 14.0, w: 28.0, h: 28.0 }, 14.0, (1.0, 1.0, 1.0, 0.08)); // the folder button's disc
                 d.path(PATH_FOLDER, (right - 14.0, y + 28.0), 15.0, 0.0, if p.cwd.is_some() { SECONDARY } else { (SECONDARY.0, SECONDARY.1, SECONDARY.2, SECONDARY.3 * 0.35) });
                 if p.state == State::Done {
+                    widgets::check(d, text_right - 16.0, cy - 8.0, 16.0);
                     text_right -= 22.0;
-                    widgets::check(d, text_right, cy - 8.0, 16.0);
                 }
                 if p.state.working() {
                     let t = elapsed(d.now_ms, p.turn_started);
                     let w = d.text_width(&t, Font::Small) + 2.0;
+                    d.text(&t, Font::Small, Rect { x: text_right - w, y: cy - 9.0, w, h: 18.0 }, SECONDARY);
                     text_right -= w + 6.0;
-                    d.text(&t, Font::Small, Rect { x: text_right, y: cy - 9.0, w, h: 18.0 }, SECONDARY);
                 }
                 let tx = x + 30.0;
                 let tw = (text_right - 8.0 - tx).max(0.0);
@@ -424,13 +477,14 @@ impl Feature for AgentsFeature {
         let (x, y) = (ev.pos.x, ev.pos.y);
         match ev.kind {
             PointerKind::Down => {
-                self.armed = (self.buttons_since.elapsed() >= ARM_DELAY).then(|| self.pill_at(x, y)).flatten();
-                self.armed.is_some()
+                let hit = self.pill_at(x, y);
+                self.pressed = hit.filter(|_| self.click.press(Instant::now()));
+                self.pressed.is_some()
             }
             PointerKind::Up => {
-                if let Some(armed) = self.armed.take() {
-                    if Some(armed) == self.pill_at(x, y) {
-                        self.hub.resolve(armed.0, armed.1);
+                if let Some(pressed) = self.pressed.take() {
+                    if self.click.release(self.pill_at(x, y) == Some(pressed)) {
+                        self.hub.resolve(pressed.0, pressed.1);
                         self.sync();
                     }
                     return true;
@@ -448,7 +502,8 @@ impl Feature for AgentsFeature {
                 true
             }
             PointerKind::Leave => {
-                self.armed = None;
+                self.pressed = None;
+                self.click.cancel();
                 false
             }
             PointerKind::Move => false,
@@ -461,6 +516,7 @@ impl Feature for AgentsFeature {
             if self.hub.sweep(now_ms()) {
                 self.sync();
             }
+            Connections::get(&self.ctx).sync_port(&self.ctx); // a new hook port: connected agents get it
         }
         let motion = match self.ctx.visible_area(Kind::Agents) {
             Some(Area::Peek) => self.ctx.hub().current_peek().is_some_and(|p| matches!(p.payload.get::<AgentPeek>(), Some(AgentPeek::Permission(_)))),
@@ -478,51 +534,28 @@ impl Feature for AgentsFeature {
 
     fn handle_command_line(&mut self, ctx: &FeatureCtx) {
         let args = ctx.args();
-        if ctx.is_demo() || !(args.disconnect_all || args.connect_claude || args.connect_codex) {
+        if ctx.is_demo() {
             return;
         }
-        let s = ctx.settings();
-        let (port, token) = (args.port.unwrap_or(s.port()), s.hook_token.clone());
-        let paths = ctx.paths();
-        // a sandboxed run touches an agent's config only when its path was given explicitly
-        if !paths.sandboxed || args.claude_settings.is_some() {
-            let path = &paths.claude_settings;
-            let done = if args.disconnect_all { hooks::uninstall_hooks(path).map(|_| false) } else if args.connect_claude { hooks::install_hooks(path, &hooks::claude_hooks(port, &token)).map(|_| true) } else { Err(String::new()) };
-            match done {
-                Ok(on) => {
-                    log::info(format!("claude hooks {} {}", if on { "installed into" } else { "removed from" }, path.display()));
-                    ctx.update_settings(|s| s.claude_connected = on);
-                }
-                Err(e) if !e.is_empty() => log::warn(format!("claude hooks: {e}")),
-                Err(_) => {}
+        for (agent, connect) in [(Agent::Claude, args.connect_claude), (Agent::Codex, args.connect_codex)] {
+            // failures are logged with the file's path inside
+            if args.disconnect_all {
+                _ = connections::disconnect(ctx, agent);
+            } else if connect {
+                _ = connections::connect(ctx, agent);
             }
-        } else {
-            log::warn("sandboxed run without --claude-settings: the real Claude settings are left alone");
-        }
-        if !paths.sandboxed || args.codex_home.is_some() {
-            let path = paths.codex_home.join("hooks.json");
-            let done = if args.disconnect_all { hooks::uninstall_hooks(&path).map(|_| false) } else if args.connect_codex { hooks::install_hooks(&path, &hooks::codex_hooks(port, &token)).map(|_| true) } else { Err(String::new()) };
-            match done {
-                Ok(on) => {
-                    log::info(format!("codex hooks {} {}", if on { "installed into" } else { "removed from" }, path.display()));
-                    if on {
-                        log::info(CODEX_TRUST_HINT);
-                    }
-                    ctx.update_settings(|s| s.codex_approvals_connected = on);
-                }
-                Err(e) if !e.is_empty() => log::warn(format!("codex hooks: {e}")),
-                Err(_) => {}
-            }
-        } else {
-            log::warn("sandboxed run without --codex-home: the real Codex hooks are left alone");
         }
     }
 
     fn start(&mut self, ctx: &FeatureCtx) {
         self.running = true;
+        let chat = ctx.paths().chat_workspace.to_string_lossy().into_owned();
+        self.hub.ignore_cwd(&chat); // the island's own chat runs there
         let poster = ctx.poster();
-        let watcher = Watcher::new(&ctx.paths().codex_home, now_ms(), move |e| poster.post_feature::<AgentsFeature>(move |f, ctx| f.inbound(Inbound::File(e), ctx)));
+        let mut watcher = Watcher::new(&ctx.paths().codex_home, now_ms(), move |e| poster.post_feature::<AgentsFeature>(move |f, ctx| f.inbound(Inbound::File(e), ctx)));
+        watcher.ignore_cwd(&chat);
         self.watcher = Some(watcher.spawn());
+        Connections::get(ctx).sync_port(ctx);
         self.sync();
     }
 
@@ -542,16 +575,95 @@ impl Feature for AgentsFeature {
         if !matches!(scenario, "agents" | "agents-compact" | "permission" | "done" | "bubble") {
             return;
         }
-        let (hub, permission) = Self::demo_hub();
-        self.hub = hub;
+        self.hub = Self::demo_hub(scenario);
+        let peeks = self.hub.drain_peeks();
         let mut h = ctx.hub();
         h.set_presence(Kind::Agents, if scenario == "bubble" { priority::AGENT_DONE } else { self.hub.presence() });
-        let peek = |payload: AgentPeek| PeekRequest { kind: Kind::Agents, key: "demo".into(), duration: Duration::ZERO, sticky: true, priority: priority::AGENT_PERMISSION, payload: PeekPayload::new(payload) };
-        match scenario {
-            "agents" => h.request_page(Kind::Agents),
-            "permission" => h.request_peek(peek(AgentPeek::Permission(permission))),
-            "done" => h.request_peek(peek(AgentPeek::Done { project: "landing".into(), subtitle: "Все тесты прошли".into() })),
-            _ => {}
+        if scenario == "agents" {
+            h.request_page(Kind::Agents);
+            h.set_pinned(Kind::Agents, true);
+        }
+        // the hub's own peeks, held on screen for the shot (seeding the list is quiet, as in C#)
+        for op in peeks.into_iter().filter(|_| matches!(scenario, "permission" | "done")) {
+            if let PeekOp::Show { key, payload, priority, .. } = op {
+                h.request_peek(PeekRequest { kind: Kind::Agents, key, duration: Duration::ZERO, sticky: true, priority, payload: PeekPayload::new(payload) });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shown_at_t0() -> (FullClick, Instant) {
+        let t0 = Instant::now();
+        let mut c = FullClick::default();
+        c.shown(t0);
+        (c, t0)
+    }
+
+    fn at(t0: Instant, ms: u64) -> Instant {
+        t0 + Duration::from_millis(ms)
+    }
+
+    // ───────── FullClickTests ─────────
+
+    #[test]
+    fn full_click_after_the_delay_answers_once() {
+        let (mut c, t0) = shown_at_t0();
+        assert!(c.press(at(t0, 400)));
+        assert!(c.release(true));
+        assert!(!c.release(true), "a second lone release is not another click");
+    }
+
+    #[test]
+    fn release_without_a_press_on_the_button_never_answers() {
+        assert!(!shown_at_t0().0.release(true)); // press on «Отклонить» or on the peek, release over «Разрешить»
+    }
+
+    #[test]
+    fn press_right_after_the_button_appeared_does_not_count() {
+        let (mut c, t0) = shown_at_t0();
+        assert!(!c.press(t0), "appeared under the cursor in the same frame");
+        assert!(!c.press(at(t0, 399)));
+        assert!(!c.release(true));
+    }
+
+    #[test]
+    fn button_not_shown_yet_cannot_be_pressed() {
+        let mut c = FullClick::default();
+        assert!(!c.press(at(Instant::now(), 10_000)));
+        assert!(!c.release(true));
+    }
+
+    #[test]
+    fn release_outside_the_button_cancels() {
+        let (mut c, t0) = shown_at_t0();
+        assert!(c.press(at(t0, 500)));
+        assert!(!c.release(false));
+    }
+
+    #[test]
+    fn lost_capture_or_a_hide_between_press_and_release_cancels() {
+        let (mut c, t0) = shown_at_t0();
+        c.press(at(t0, 500));
+        c.cancel();
+        assert!(!c.release(true));
+        c.press(at(t0, 600));
+        c.hidden(); // request answered elsewhere, buttons collapsed
+        c.shown(at(t0, 700)); // the next request's buttons
+        assert!(!c.release(true));
+        assert!(!c.press(at(t0, 800)), "its own 0.4 s count starts again");
+    }
+
+    // ───────── GlyphMotionTests ─────────
+
+    #[test]
+    fn glyph_turns_in_six_seconds_and_breathes_between_0_9_and_1() {
+        for (t, angle, scale) in [(0.0, 0.0, 0.9), (0.6, 36.0, 1.0), (1.2, 72.0, 0.9), (6.0, 0.0, 0.9)] {
+            let (a, s) = glyph_motion(t);
+            assert!((a - angle).abs() < 1e-6 && (s - scale).abs() < 1e-6, "{t}: {a} {s}");
         }
     }
 }

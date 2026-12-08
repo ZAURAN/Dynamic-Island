@@ -1,6 +1,6 @@
 //! Codex sessions from its rollout files (`<codex-home>/sessions/**/rollout-*.jsonl`), polled every 2 s on a thread.
 
-use super::hub::{Event, Kind};
+use super::hub::{normalize, Event, Kind};
 use super::mapper::{parse_rollout, read_meta};
 use super::server::now_ms;
 use std::collections::HashMap;
@@ -31,11 +31,22 @@ pub struct Watcher {
     files: HashMap<PathBuf, FileState>,
     started_at: i64,
     emit: Box<dyn FnMut(Event) + Send>,
+    ignored: Vec<String>,
 }
 
 impl Watcher {
     pub fn new(codex_home: &Path, started_at: i64, emit: impl FnMut(Event) + Send + 'static) -> Self {
-        Self { root: codex_home.join("sessions"), files: HashMap::new(), started_at, emit: Box::new(emit) }
+        Self { root: codex_home.join("sessions"), files: HashMap::new(), started_at, emit: Box::new(emit), ignored: Vec::new() }
+    }
+
+    /// Sessions in `dir` or below are never read (the island's own chat workspace).
+    pub fn ignore_cwd(&mut self, dir: &str) {
+        self.ignored.push(normalize(dir));
+    }
+
+    fn is_ignored(&self, cwd: &str) -> bool {
+        let dir = normalize(cwd);
+        self.ignored.iter().any(|d| dir == *d || dir.strip_prefix(d.as_str()).is_some_and(|rest| rest.starts_with('\\')))
     }
 
     /// Polls until the returned flag is set.
@@ -158,11 +169,11 @@ impl Watcher {
         let line = line.trim_end_matches('\r');
         let Some(meta) = read_meta(line) else {
             // not a session_meta first line: id from the file name, read everything
-            st.session = Some(path.file_stem().unwrap_or_default().to_string_lossy().into_owned());
+            st.session = Some(id_from_name(path));
             return Ok(Some(0));
         };
         st.session = Some(meta.id.clone());
-        if meta.subagent {
+        if meta.subagent || meta.cwd.as_deref().is_some_and(|c| self.is_ignored(c)) {
             st.skip = true;
             return Ok(Some(nl as u64 + 1));
         }
@@ -172,6 +183,14 @@ impl Watcher {
         }
         Ok(Some((nl as u64 + 1).max(st.offset.unwrap_or(0))))
     }
+}
+
+/// The thread id at the end of `rollout-<time>-<uuid>.jsonl`, else the file name.
+fn id_from_name(path: &Path) -> String {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let tail = stem.len().checked_sub(36).and_then(|i| stem.get(i..)).unwrap_or("");
+    let uuid = tail.split('-').map(str::len).eq([8, 4, 4, 4, 12]) && tail.chars().all(|c| c == '-' || c.is_ascii_hexdigit());
+    if uuid { tail.to_string() } else { stem }
 }
 
 /// Complete lines of [from, to); the bytes after the last newline wait for next time.
@@ -222,71 +241,248 @@ fn restore_events(events: Vec<Event>, started_at: i64) -> Vec<Event> {
     out
 }
 
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::hooks::tests::temp;
+    use crate::agents::hub::{Hub, Provider, State};
     use serde_json::{json, Value};
     use std::io::Write;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Instant, SystemTime};
 
-    fn temp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("di-rust-{name}-{}-{}", std::process::id(), now_ms()));
-        fs::create_dir_all(&d).unwrap();
-        d
+    /// `yyyy-MM-ddTHH:mm:ss.fffZ` for ms since the epoch (the inverse of `parse_utc_ms`).
+    fn iso(ms: i64) -> String {
+        let (days, rem) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000));
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let y = yoe + era * 400 + i64::from(m <= 2);
+        format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z", rem / 3_600_000, rem / 60_000 % 60, rem / 1000 % 60, rem % 1000)
     }
 
-    fn line(ts: &str, t: &str, p: Value) -> String {
-        json!({"timestamp": ts, "type": t, "payload": p}).to_string() + "\n"
+    fn meta(id: &str, cwd: &str, at: i64, source: Value) -> String {
+        json!({"timestamp": iso(at), "ordinal": 0, "type": "session_meta", "payload": {"id": id, "session_id": id, "cwd": cwd, "originator": "codex_cli_rs", "cli_version": "0.160.0", "source": source, "base_instructions": {"text": "synthetic"}}}).to_string()
     }
 
-    fn collecting(home: &Path, started: i64) -> (Watcher, Arc<Mutex<Vec<Event>>>) {
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let sink = seen.clone();
-        (Watcher::new(home, started, move |e| sink.lock().unwrap().push(e)), seen)
+    fn event(kind: &str, at: i64, extra: Value) -> String {
+        let mut payload = json!({"type": kind});
+        if let (Some(p), Some(e)) = (payload.as_object_mut(), extra.as_object()) {
+            p.extend(e.clone());
+        }
+        json!({"timestamp": iso(at), "ordinal": 1, "type": "event_msg", "payload": payload}).to_string()
+    }
+
+    fn call(cmd: &str, at: i64) -> String {
+        json!({"timestamp": iso(at), "ordinal": 2, "type": "response_item", "payload": {"type": "function_call", "name": "exec_command", "arguments": json!({"cmd": cmd}).to_string(), "call_id": "c1"}}).to_string()
+    }
+
+    fn filler(at: i64) -> String {
+        json!({"timestamp": iso(at), "ordinal": 3, "type": "event_msg", "payload": {"type": "token_count", "info": {"pad": "x".repeat(900)}}}).to_string()
+    }
+
+    struct Home {
+        home: PathBuf,
+        day: PathBuf,
+        seen: Arc<Mutex<Vec<Event>>>,
+    }
+
+    impl Home {
+        fn new(name: &str) -> Self {
+            let home = temp(name);
+            let day = home.join("sessions").join("2026").join("11").join("07");
+            fs::create_dir_all(&day).unwrap();
+            Self { home, day, seen: Arc::new(Mutex::new(Vec::new())) }
+        }
+
+        fn path(&self, id: &str) -> PathBuf {
+            self.day.join(format!("rollout-2026-11-07T10-00-00-{id}.jsonl"))
+        }
+
+        fn watcher(&self) -> Watcher {
+            let sink = self.seen.clone();
+            Watcher::new(&self.home, now_ms(), move |e| sink.lock().unwrap().push(e))
+        }
+
+        fn drain(&self) -> Vec<Event> {
+            std::mem::take(&mut *self.seen.lock().unwrap())
+        }
+    }
+
+    /// Codex keeps the rollout open and appends to it.
+    fn append(f: &mut fs::File, text: &str) {
+        f.write_all(text.as_bytes()).unwrap();
+        f.flush().unwrap();
+    }
+
+    fn open(path: &Path) -> fs::File {
+        fs::OpenOptions::new().create(true).append(true).open(path).unwrap()
+    }
+
+    fn kinds(events: &[Event]) -> Vec<Kind> {
+        events.iter().map(|e| e.kind).collect()
+    }
+
+    // ───────── CodexRolloutWatcherTests ─────────
+
+    #[test]
+    fn a_new_file_is_picked_up_live_with_its_folder() {
+        let h = Home::new("cw-live");
+        let stop = h.watcher().spawn();
+        let id = "0193a1b2-0000-7000-8000-000000000001";
+        let mut f = open(&h.path(id));
+        let now = now_ms();
+        append(&mut f, &(meta(id, "C:\\Projects\\Ракета", now, json!("cli")) + "\n"));
+        append(&mut f, &(event("task_started", now, json!({"turn_id": "t1"})) + "\n"));
+        let started = Instant::now();
+        let mut got = Vec::new();
+        while got.len() < 2 && started.elapsed() < Duration::from_secs(6) {
+            got.extend(h.drain());
+            thread::sleep(Duration::from_millis(25));
+        }
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(kinds(&got), [Kind::SessionStart, Kind::PromptSubmitted]);
+        assert!(got.iter().all(|e| e.session == id && e.provider == Provider::Codex));
+        assert_eq!(got[0].cwd.as_deref(), Some("C:\\Projects\\Ракета"));
     }
 
     #[test]
-    fn watcher_restores_an_open_turn_then_reads_appended_lines() {
-        let home = temp("codex");
-        let dir = home.join("sessions").join("2026").join("11").join("08");
-        fs::create_dir_all(&dir).unwrap();
-        let f = dir.join("rollout-x.jsonl");
-        let meta = line("2026-01-01T00:00:00Z", "session_meta", json!({"id":"sid","cwd":"C:\\p"}));
-        let open = line("2026-01-01T00:00:01Z", "event_msg", json!({"type":"task_started"}));
-        fs::write(&f, format!("{meta}{open}")).unwrap();
-        let (mut w, seen) = collecting(&home, now_ms());
+    fn appended_lines_come_one_by_one_and_a_partial_line_waits_for_its_end() {
+        let h = Home::new("cw-partial");
+        let now = now_ms();
+        let mut f = open(&h.path("s-partial"));
+        append(&mut f, &(meta("s-partial", "C:\\p", now, json!("cli")) + "\n"));
+        let mut w = h.watcher();
         w.poll(true);
-        let kinds: Vec<Kind> = seen.lock().unwrap().iter().map(|e| e.kind).collect();
-        assert_eq!(kinds, [Kind::SessionStart, Kind::PromptSubmitted]);
-
-        let done = line("2026-01-01T00:00:02Z", "event_msg", json!({"type":"task_complete","last_agent_message":"ok"}));
-        let partial = "{\"timestamp\":\"2026";
-        let mut h = fs::OpenOptions::new().append(true).open(&f).unwrap();
-        write!(h, "{done}{partial}").unwrap();
-        drop(h);
+        assert_eq!(kinds(&h.drain()), [Kind::SessionStart]);
+        append(&mut f, &(event("task_started", now, json!({})) + "\n"));
         w.poll(false);
-        let all = seen.lock().unwrap();
-        assert_eq!(all.last().unwrap().kind, Kind::Stopped);
-        assert_eq!(all.len(), 3);
+        assert_eq!(kinds(&h.drain()), [Kind::PromptSubmitted]);
+        let c = call("dotnet test", now);
+        append(&mut f, &c[..40]);
+        w.poll(false);
+        assert!(h.drain().is_empty());
+        append(&mut f, &format!("{}\n{}", &c[40..], event("task_complete", now, json!({"last_agent_message": "Готово «да»"}))));
+        w.poll(false);
+        let tool = h.drain();
+        assert_eq!((kinds(&tool), tool[0].action.as_deref()), (vec![Kind::ToolStarted], Some("Запускает dotnet test")));
+        append(&mut f, "\n");
+        w.poll(false);
+        let stop = h.drain();
+        assert_eq!((kinds(&stop), stop[0].message.as_deref()), (vec![Kind::Stopped], Some("Готово «да»")));
     }
 
     #[test]
-    fn watcher_does_not_replay_a_turn_closed_before_start_and_skips_subagents() {
-        let home = temp("codex2");
-        let dir = home.join("sessions");
-        fs::create_dir_all(&dir).unwrap();
-        let closed = format!(
-            "{}{}{}",
-            line("2026-01-01T00:00:00Z", "session_meta", json!({"id":"a"})),
-            line("2026-01-01T00:00:01Z", "event_msg", json!({"type":"task_started"})),
-            line("2026-01-01T00:00:02Z", "event_msg", json!({"type":"task_complete","last_agent_message":"ok"}))
-        );
-        fs::write(dir.join("rollout-a.jsonl"), closed).unwrap();
-        fs::write(dir.join("rollout-b.jsonl"), line("2026-01-01T00:00:00Z", "session_meta", json!({"id":"b","source":{"subagent":{}}}))).unwrap();
-        let (mut w, seen) = collecting(&home, now_ms());
+    fn subagents_and_ignored_folders_are_never_shown() {
+        let h = Home::new("cw-skip");
+        let now = now_ms();
+        let mut sub = open(&h.path("s-sub"));
+        append(&mut sub, &format!("{}\n{}\n", meta("s-sub", "C:\\p", now, json!({"subagent": {"thread_spawn": {"parent_thread_id": "s-main", "depth": 1}}})), event("task_started", now, json!({}))));
+        let mut chat = open(&h.path("s-chat"));
+        append(&mut chat, &format!("{}\n{}\n", meta("s-chat", "C:\\Island\\local\\chat-workspace\\sub", now, json!("cli")), event("task_started", now, json!({}))));
+        let mut w = h.watcher();
+        w.ignore_cwd("C:\\Island\\local\\chat-workspace");
         w.poll(true);
-        let all = seen.lock().unwrap();
-        assert_eq!(all.len(), 1);
-        assert_eq!((all[0].kind, all[0].session.as_str()), (Kind::SessionStart, "a"));
+        append(&mut sub, &(event("task_complete", now, json!({})) + "\n"));
+        append(&mut chat, &(event("task_complete", now, json!({})) + "\n"));
+        w.poll(true);
+        assert!(h.drain().is_empty());
+    }
+
+    #[test]
+    fn a_file_quiet_for_15_minutes_is_ignored_until_it_grows_again() {
+        let h = Home::new("cw-quiet");
+        let old = now_ms() - 40 * 60_000;
+        let p = h.path("s-old");
+        fs::write(&p, format!("{}\n{}\n{}\n", meta("s-old", "C:\\old", old, json!("cli")), event("task_started", old, json!({})), event("task_complete", old, json!({})))).unwrap();
+        fs::File::options().write(true).open(&p).unwrap().set_modified(SystemTime::now() - Duration::from_secs(39 * 60)).unwrap();
+        let mut w = h.watcher();
+        w.poll(true);
+        assert!(h.drain().is_empty());
+        let mut f = open(&p); // `codex resume` appends to the same file
+        append(&mut f, &(event("task_started", now_ms(), json!({})) + "\n"));
+        w.poll(true); // the full pass (every 30 s) notices a quiet file that grew
+        let got = h.drain();
+        assert_eq!(kinds(&got), [Kind::SessionStart, Kind::PromptSubmitted]);
+        assert_eq!(got[0].cwd.as_deref(), Some("C:\\old"));
+    }
+
+    #[test]
+    fn a_running_session_found_at_start_is_restored_from_the_64_kb_tail_without_old_completions() {
+        let h = Home::new("cw-tail");
+        let t = now_ms() - 6 * 60_000;
+        let mut text = format!("{}\n{}\n{}\n", meta("s-run", "C:\\Projects\\Ракета", t, json!("cli")), event("task_started", t + 1000, json!({})), event("task_complete", t + 2000, json!({"last_agent_message": "old"})));
+        for _ in 0..120 {
+            text += &(filler(t + 3000) + "\n"); // ~110 KB: the start is out of the tail
+        }
+        text += &format!("{}\n{}\n", event("task_started", t + 4000, json!({})), call("npm test", t + 5000));
+        fs::write(h.path("s-run"), text).unwrap();
+        let mut w = h.watcher();
+        w.poll(true);
+        let got = h.drain();
+        assert_eq!(kinds(&got), [Kind::SessionStart, Kind::PromptSubmitted, Kind::ToolStarted]);
+        assert_eq!(got[0].cwd.as_deref(), Some("C:\\Projects\\Ракета"));
+        assert_eq!(got[1].at, t + 4000, "elapsed counts from the real turn start");
+        let mut hub = Hub::default();
+        got.into_iter().for_each(|e| hub.apply(e));
+        let s = hub.sessions()[0].clone();
+        assert_eq!((hub.sessions().len(), s.state, s.action.as_deref(), s.project().as_str()), (1, State::RunningTool, Some("Запускает npm test"), "Ракета"));
+    }
+
+    #[test]
+    fn a_finished_session_found_at_start_shows_up_idle_without_a_done_peek() {
+        let h = Home::new("cw-idle");
+        let t = now_ms() - 3 * 60_000;
+        fs::write(h.path("s-idle"), format!("{}\n{}\n{}\n{}\n", meta("s-idle", "C:\\p", t, json!("cli")), event("task_started", t, json!({})), call("ls", t), event("task_complete", t, json!({"last_agent_message": "x"})))).unwrap();
+        let mut w = h.watcher();
+        w.poll(true);
+        assert_eq!(kinds(&h.drain()), [Kind::SessionStart]);
+    }
+
+    #[test]
+    fn a_rewritten_file_is_read_again_from_the_start() {
+        let h = Home::new("cw-rewrite");
+        let now = now_ms();
+        fs::write(h.path("s-re"), format!("{}\n{}\n{}\n", meta("s-re", "C:\\p", now, json!("cli")), event("task_started", now, json!({})), filler(now))).unwrap();
+        let mut w = h.watcher();
+        w.poll(true);
+        assert_eq!(kinds(&h.drain()), [Kind::SessionStart, Kind::PromptSubmitted]);
+        fs::write(h.path("s-re"), meta("s-re", "C:\\q", now, json!("cli")) + "\n").unwrap();
+        w.poll(true);
+        let e = h.drain();
+        assert_eq!((kinds(&e), e[0].cwd.as_deref()), (vec![Kind::SessionStart], Some("C:\\q")));
+    }
+
+    #[test]
+    fn a_missing_sessions_folder_is_fine_and_is_found_when_codex_creates_it() {
+        let h = Home::new("cw-absent");
+        let absent = h.home.join("absent");
+        let sink = h.seen.clone();
+        let mut w = Watcher::new(&absent, now_ms(), move |e| sink.lock().unwrap().push(e));
+        w.poll(true);
+        let dir = absent.join("sessions").join("2026").join("11").join("07");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("rollout-2026-11-07T10-00-00-s-late.jsonl"), meta("s-late", "C:\\p", now_ms(), json!("cli")) + "\n").unwrap();
+        w.poll(false);
+        assert_eq!(kinds(&h.drain()), [Kind::SessionStart]);
+    }
+
+    #[test]
+    fn a_file_without_session_meta_takes_the_thread_id_from_its_name() {
+        let h = Home::new("cw-name");
+        let id = "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
+        fs::write(h.path(id), event("task_started", now_ms(), json!({})) + "\n").unwrap();
+        fs::write(h.path("odd"), event("task_started", now_ms(), json!({})) + "\n").unwrap();
+        let mut w = h.watcher();
+        w.poll(true);
+        let mut ids: Vec<String> = h.drain().into_iter().map(|e| e.session).collect();
+        ids.sort();
+        assert_eq!(ids, [id, "rollout-2026-11-07T10-00-00-odd"]);
     }
 }
