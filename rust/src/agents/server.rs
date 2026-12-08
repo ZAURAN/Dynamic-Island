@@ -55,19 +55,22 @@ pub enum Route {
     ShowSettings,
 }
 
+/// Seconds a PermissionRequest waits for the island; read on every request, so a settings change applies to the next one.
+pub type Timeout = Arc<AtomicU64>;
+
 /// `127.0.0.1:port`, minimal HTTP/1.1, one request per connection. False if the port is taken: the island then runs without hooks.
-pub fn start(port: u16, token: String, link: Link, timeout: Duration) -> bool {
+pub fn start(port: u16, token: String, link: Link, timeout: Timeout) -> bool {
     let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)) else { return false };
     serve_on(listener, token, link, timeout);
     true
 }
 
 /// Accepts on `listener` in a background thread (tests bind port 0).
-pub fn serve_on(listener: TcpListener, token: String, link: Link, timeout: Duration) {
+pub fn serve_on(listener: TcpListener, token: String, link: Link, timeout: Timeout) {
     let token: &'static str = Box::leak(token.into_boxed_str());
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let link = link.clone();
+            let (link, timeout) = (link.clone(), Duration::from_secs(timeout.load(Ordering::Relaxed)));
             thread::spawn(move || serve(stream, token, link, timeout));
         }
     });
@@ -280,7 +283,7 @@ mod tests {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let (tx, rx) = mpsc::channel::<Inbound>();
-        serve_on(listener, TOKEN.into(), Link::new(move |m| _ = tx.send(m)), timeout);
+        serve_on(listener, TOKEN.into(), Link::new(move |m| _ = tx.send(m)), Arc::new(AtomicU64::new(timeout.as_secs())));
         let u = Ui {
             port,
             hub: Arc::default(),
@@ -487,7 +490,7 @@ mod tests {
     #[test]
     fn busy_port_makes_start_return_false() {
         let u = ui(Duration::from_secs(60));
-        assert!(!start(u.port, TOKEN.into(), Link::new(|_| {}), Duration::from_secs(1)));
+        assert!(!start(u.port, TOKEN.into(), Link::new(|_| {}), Arc::default()));
     }
 
     #[test]

@@ -72,13 +72,19 @@ if ((Test-Path -LiteralPath $RunKeyPath) -and ($null -ne (Get-ItemProperty -Path
 }
 if (Test-Path -LiteralPath $ShortcutPath) { Remove-Item -LiteralPath $ShortcutPath -Force; Write-Host 'Ярлык убран.' }
 
-# 4. папка программы (только что остановленный процесс может ещё держать exe — несколько попыток)
+# 4. папка программы — целиком, только если в ней лишь файлы острова (exe и остатки C#-версии, как в install.ps1);
+#    иначе только DynamicIsland.exe (только что остановленный процесс может ещё держать exe — несколько попыток)
 if (Test-Path -LiteralPath $exe -PathType Leaf) {
+    $ours = 'DynamicIsland.exe', 'DynamicIsland.dll', 'DynamicIsland.pdb', 'DynamicIsland.deps.json', 'DynamicIsland.runtimeconfig.json',
+        'Microsoft.Windows.SDK.NET.dll', 'WinRT.Runtime.dll'
+    $foreign = @(Get-ChildItem -LiteralPath $Destination -Force | Where-Object { $_.PSIsContainer -or -not ($_.Name -in $ours -or $_.Name -like 'NAudio*.dll') })
+    $target = if ($foreign.Count -eq 0) { $Destination } else { $exe }
     for ($i = 1; ; $i++) {
-        try { Remove-Item -LiteralPath $Destination -Recurse -Force; break }
+        try { Remove-Item -LiteralPath $target -Recurse -Force; break }
         catch { if ($i -ge 5) { throw }; Start-Sleep -Milliseconds 500 }
     }
-    Write-Host "Папка программы удалена: $Destination"
+    if ($foreign.Count -eq 0) { Write-Host "Папка программы удалена: $Destination" }
+    else { Write-Host "DynamicIsland.exe удалён. Папка оставлена — в ней чужие файлы: $Destination" -ForegroundColor Yellow }
 }
 
 # 5. настройки и логи — только с -Purge

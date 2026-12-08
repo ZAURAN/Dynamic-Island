@@ -23,7 +23,7 @@ use windows::Win32::System::Threading::TerminateProcess;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Finds installed CLIs (PATH + `%APPDATA%\npm`).
+/// Finds installed CLIs (`connections::search_dirs`).
 #[derive(Clone, Debug)]
 pub struct CliLocator {
     dirs: Vec<PathBuf>,
@@ -35,14 +35,9 @@ impl CliLocator {
         Self { dirs }
     }
 
-    /// PATH, then `%APPDATA%\npm`: the island starts from the Run key / Explorer, whose PATH may predate a fresh `npm i -g`.
+    /// The folders the settings window searches (`connections::search_dirs`): a CLI it calls «Найден» is one the chat runs.
     pub fn default_dirs() -> Vec<PathBuf> {
-        let path = std::env::var("PATH").unwrap_or_default();
-        let mut dirs: Vec<PathBuf> = path.split(';').map(|d| d.trim().trim_matches('"')).filter(|d| !d.is_empty()).map(PathBuf::from).collect();
-        if let Ok(appdata) = std::env::var("APPDATA") {
-            dirs.push(Path::new(&appdata).join("npm"));
-        }
-        dirs
+        crate::agents::connections::search_dirs()
     }
 
     /// Full path of `name.exe` in any search dir, else `name.cmd`; None if not installed. Probes the disk each call.
@@ -359,6 +354,25 @@ mod tests {
         let has = |want: &Path| dirs.iter().any(|d| d.to_string_lossy().trim_end_matches('\\').eq_ignore_ascii_case(&want.to_string_lossy()));
         assert!(has(&Path::new(&std::env::var("APPDATA").unwrap()).join("npm")));
         assert!(has(&Path::new(&std::env::var("SystemRoot").unwrap()).join("system32")));
+    }
+
+    #[test]
+    fn chat_searches_the_folders_settings_search() {
+        assert!(CliLocator::default_dirs() == crate::agents::connections::search_dirs(), "the chat and the settings search different folders");
+        let f = Fake::new("home-bin");
+        let home = f.root.join("home");
+        fs::create_dir_all(home.join(".local").join("bin")).unwrap();
+        fs::write(home.join(".local").join("bin").join("claude.exe"), "").unwrap();
+        let env = |name: &str| match name {
+            "USERPROFILE" => Some(home.to_string_lossy().into_owned()),
+            "PATH" => Some(format!("bin;.;{}", f.root.join("bin").display())),
+            _ => None,
+        };
+        let dirs = crate::agents::connections::search_dirs_with(env);
+        assert!(dirs.iter().all(|d| d.is_absolute()), "a relative PATH entry searches the current folder: {dirs:?}");
+        let r = Runner::new(CliLocator::new(dirs), &f.paths);
+        assert!(r.is_available(ChatProvider::Claude), "claude.exe in <USERPROFILE>\\.local\\bin");
+        assert!(!r.is_available(ChatProvider::Codex));
     }
 
     #[test]

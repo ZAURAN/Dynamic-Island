@@ -169,14 +169,22 @@ pub fn start_server(ctx: &FeatureCtx) {
         Inbound::ShowSettings => poster.post(Box::new(|app| app.open_settings())),
         m => poster.post_feature::<AgentsFeature>(move |f, ctx| f.inbound(m, ctx)),
     });
-    let timeout = Duration::from_secs(s.approval_timeout_sec.clamp(15, 300) as u64);
-    let listening = server::start(port, s.hook_token.clone(), link, timeout);
+    let listening = server::start(port, s.hook_token.clone(), link, approval_timeout(ctx));
     if listening {
         log::info(format!("hook server on 127.0.0.1:{port}"));
     } else {
         log::warn(format!("port {port} is busy: agent hooks won't reach the island"));
     }
     Connections::get(ctx).set_server(port, listening);
+}
+
+struct ApprovalTimeout(server::Timeout);
+
+/// The hook server's approval window (seconds), set from the current settings, clamped to 15..300.
+fn approval_timeout(ctx: &FeatureCtx) -> server::Timeout {
+    let t = ctx.service(|| ApprovalTimeout(Arc::default())).0.clone();
+    t.store(ctx.settings().approval_timeout_sec.clamp(15, 300) as u64, Ordering::Relaxed);
+    t
 }
 
 impl AgentsFeature {
@@ -511,6 +519,8 @@ impl Feature for AgentsFeature {
     }
 
     fn tick(&mut self, now: Instant) -> bool {
+        // ponytail: polls the settings every tick (a snapshot copy); a settings-changed hook for features if it ever shows up
+        approval_timeout(&self.ctx);
         if self.running && now - self.swept_at >= SWEEP_EVERY {
             self.swept_at = now;
             if self.hub.sweep(now_ms()) {
@@ -595,6 +605,45 @@ impl Feature for AgentsFeature {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::hooks::tests::{temp, TOKEN};
+    use crate::app::args::AppArgs;
+    use crate::app::paths::AppPaths;
+    use crate::app::settings::{AppSettings, SettingsStore};
+    use crate::app::ui_thread::Poster;
+    use std::io::Write;
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+
+    #[test]
+    fn next_ask_gets_the_approval_timeout_changed_in_the_settings() {
+        let dir = temp("approval-timeout");
+        let paths = AppPaths::new(Some(&dir), Some(&dir.join("claude.json")), Some(&dir.join("codex")));
+        let store = SettingsStore::new(paths.settings_file.clone());
+        let (poster, _jobs) = Poster::channel();
+        let ctx = FeatureCtx::new(paths, AppArgs::default(), AppSettings::default(), store, poster);
+        let mut f = AgentsFeature::new(&ctx);
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = mpsc::channel::<Inbound>();
+        server::serve_on(listener, TOKEN.into(), Link::new(move |m| _ = tx.send(m)), approval_timeout(&ctx));
+        // seconds the island shows the buttons for one PermissionRequest
+        let window = || {
+            let body = r#"{"session_id":"s-1","cwd":"C:/dev","hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"npm test"}}"#;
+            let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+            write!(s, "POST /di-hook/claude/{TOKEN} HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            loop {
+                if let Inbound::Ask { deadline, answer, .. } = rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                    _ = answer.send(Decision::Terminal);
+                    return (deadline - Instant::now()).as_secs_f64().round() as u64;
+                }
+            }
+        };
+        assert_eq!(window(), 60);
+        for (set, want) in [(120, 120), (1000, 300), (5, 15)] {
+            ctx.update_settings(|s| s.approval_timeout_sec = set);
+            f.tick(Instant::now());
+            assert_eq!(window(), want, "approval_timeout_sec = {set}");
+        }
+    }
 
     fn shown_at_t0() -> (FullClick, Instant) {
         let t0 = Instant::now();

@@ -6,12 +6,14 @@ use super::droptarget::DropTarget;
 use super::render::{Gfx, Point, Rgba};
 use super::stage::{reduced_motion, tuck_probe_half_width, Stage, TUCK_PROBE_H};
 use crate::app::settings::AppSettings;
+use crate::app::ui_thread::WM_JOBS;
 use crate::app::{log, with_app};
 use crate::features::{guard, Area, FeatureCtx, Key, Pointer, PointerKind, Registry};
 use crate::island::layout::{self, TOP_GAP};
 use crate::island::{IslandMode, Kind};
 use crate::platform::foreground::{self, Watcher, WM_FOREGROUND, WM_FOREGROUND_MOVED};
 use crate::platform::monitors::{self, MonitorInfo};
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -34,8 +36,38 @@ const CURSOR_TIMER: usize = 2;
 /// While hidden by fullscreen: leaving it doesn't always change the foreground (window closed → nothing active).
 const FULLSCREEN_POLL: usize = 3;
 const LOCATION_DEBOUNCE: usize = 4;
+/// Re-posts the wake-ups the app missed while busy (see `Missed`).
+const RETRY_TIMER: usize = 5;
 /// A compositor frame went by (posted by the pacer thread).
 const WM_VSYNC: u32 = WM_APP + 10;
+
+/// Wake-ups that came while the app was busy — a modal loop inside a feature call (`SHDoDragDrop` in `on_pointer`) —
+/// and went to `DefWindowProc`. Lost, a WM_VSYNC would leave the pacer's `pending` set (no frames ever again) and a
+/// WM_JOBS would leave the jobs in the channel until the next post; so they are posted again once the app is free.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Missed {
+    vsync: bool,
+    jobs: bool,
+}
+
+impl Missed {
+    /// The busy app could not take `msg`: true = it is a wake-up to post again later.
+    fn note(&mut self, msg: u32) -> bool {
+        match msg {
+            WM_VSYNC => self.vsync = true,
+            WM_JOBS => self.jobs = true,
+            _ => return false,
+        }
+        true
+    }
+
+    /// What to post now that the app is free.
+    fn messages(self) -> Vec<u32> {
+        [(self.vsync, WM_VSYNC), (self.jobs, WM_JOBS)].into_iter().filter_map(|(missed, msg)| missed.then_some(msg)).collect()
+    }
+}
+
+thread_local! { static MISSED: Cell<Missed> = Cell::new(Missed::default()); }
 
 /// While the island animates, wakes the UI thread once per compositor frame: `DwmFlush` returns after each DWM
 /// composition pass, so frames are drawn in step with the screen instead of on a timer that drifts against it.
@@ -130,6 +162,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     }
     match with_app(|app| app.dispatch(msg, w, l)) {
         Some(Some(r)) => r,
+        // the app is busy in a modal loop: try again every 50 ms (the loop pumps timers) until it is free
+        None if MISSED.with(|m| {
+            let mut missed = m.get();
+            let retry = missed.note(msg);
+            m.set(missed);
+            retry
+        }) =>
+        {
+            unsafe { SetTimer(Some(hwnd), RETRY_TIMER, 50, None) };
+            LRESULT(0)
+        }
         _ if msg == WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         _ => unsafe { DefWindowProcW(hwnd, msg, w, l) },
     }
@@ -620,6 +663,12 @@ impl Island {
                     unsafe { _ = KillTimer(Some(self.hwnd), LOCATION_DEBOUNCE) };
                     self.evaluate_fullscreen();
                 }
+                RETRY_TIMER => unsafe {
+                    _ = KillTimer(Some(self.hwnd), RETRY_TIMER);
+                    for m in MISSED.take().messages() {
+                        _ = PostMessageW(Some(self.hwnd), m, WPARAM(0), LPARAM(0));
+                    }
+                },
                 _ => return None,
             },
             WM_VSYNC => {
@@ -700,4 +749,25 @@ fn placement(m: &MonitorInfo, scale: f64) -> (i32, i32, i32, i32) {
     let (w, h) = ((w * m.scale).round() as i32, (h * m.scale).round() as i32);
     let b = m.bounds;
     (b.left + (b.right - b.left - w) / 2, b.top, w, h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wake_ups_lost_to_a_modal_loop_are_posted_again_once() {
+        let mut m = Missed::default();
+        assert!(!m.note(WM_TIMER), "the timers keep firing by themselves");
+        assert!(!m.note(WM_MOUSEMOVE));
+        assert_eq!(m.messages(), Vec::<u32>::new(), "nothing missed, nothing posted");
+        // the drag loop runs: the pacer's frame and a worker's jobs come and go to DefWindowProc, some twice
+        for msg in [WM_VSYNC, WM_JOBS, WM_VSYNC] {
+            assert!(m.note(msg));
+        }
+        assert_eq!(m.messages(), [WM_VSYNC, WM_JOBS], "one of each: WM_VSYNC clears the pacer's pending, WM_JOBS drains");
+        let mut only_jobs = Missed::default();
+        only_jobs.note(WM_JOBS);
+        assert_eq!(only_jobs.messages(), [WM_JOBS]);
+    }
 }
