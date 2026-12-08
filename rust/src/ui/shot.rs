@@ -1,7 +1,8 @@
-//! `--shot <file.png> <scene>`: the island of a demo scene rendered off screen (software rasterizer) into a PNG.
+//! `--shot <file.png> <scene>`: the island of a demo scene rendered off screen (software rasterizer) into a PNG, the
+//! way the C# `DemoTourTests` render theirs: 2× scale, backdrop #5B6B8C, the middle 640 DIP of the window.
 
 use super::render::{error, render_to_bitmap, Rgba};
-use super::window::{paint, PAGE_CHROME};
+use super::stage::Stage;
 use crate::app::args::AppArgs;
 use crate::app::paths::AppPaths;
 use crate::app::settings::{AppSettings, SettingsStore};
@@ -9,11 +10,12 @@ use crate::app::ui_thread::Poster;
 use crate::demo;
 use crate::features::{FeatureCtx, Registry};
 use crate::island::layout::{WINDOW_H, WINDOW_W};
-use crate::island::presenter::{compute, PresenterInput};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
-const BACKDROP: Rgba = (0.75, 0.78, 0.82, 1.0);
-const SCALE: f64 = 1.5;
+const BACKDROP: Rgba = (0x5B as f32 / 255.0, 0x6B as f32 / 255.0, 0x8C as f32 / 255.0, 1.0);
+const SCALE: f64 = 2.0;
+const SHOWN_W: f64 = 640.0;
 
 /// Renders `scene`; returns the exit code.
 pub fn run(path: &Path, scene: &str) -> i32 {
@@ -35,35 +37,26 @@ fn shot(path: &Path, scene: &str) -> windows::core::Result<()> {
     let (poster, _jobs) = Poster::channel();
     let ctx = FeatureCtx::new(paths, args, settings.clone(), SettingsStore::new(dir.join("settings.json")), poster);
     let mut reg = Registry::new(&ctx);
-    reg.demo(&ctx, scene);
+    demo::feed(&mut reg, &ctx, scene);
 
-    let (primary, secondary, peek, page) = {
-        let mut hub = ctx.hub();
-        (hub.primary(), hub.secondary(), hub.current_peek().cloned(), hub.take_requested_page())
-    };
-    let tabs: Vec<_> = reg.tabs().into_iter().map(|t| t.0).collect();
-    let page_kind = page.or(primary).filter(|k| tabs.contains(k)).or(tabs.first().copied());
-    let input = PresenterInput {
-        primary,
-        secondary,
-        peek: peek.as_ref().map(|p| p.kind),
-        hovering: page.is_some(),
-        requested_page: page_kind,
-        idle_style: settings.idle_style,
-        compact_content_w: primary.and_then(|k| reg.get(k)).map_or(140.0, |f| f.compact_width()),
-        expanded_page_h: PAGE_CHROME + page_kind.and_then(|k| reg.get(k)).map_or(0.0, |f| f.page_height()),
-        ..Default::default()
-    };
-    let visual = compute(&input);
-    ctx.set_visual(visual);
+    // the first layout snaps; then let springs, the content swap and the fades finish
+    let mut stage = Stage::new(false);
+    stage.set_idle_style(settings.idle_style);
+    let mut now = Instant::now();
+    stage.sync(&mut reg, &ctx, false, now);
+    ctx.set_visual(stage.visual());
+    for _ in 0..600 {
+        now += Duration::from_millis(16);
+        if !stage.step(1.0 / 60.0, now) {
+            break;
+        }
+    }
 
-    let (w, h) = ((WINDOW_W * SCALE).ceil() as u32, (WINDOW_H * SCALE).ceil() as u32);
-    let pixels = render_to_bitmap(w, h, SCALE, |p| {
-        p.frame(BACKDROP, 0.7, |d| {
-            paint(d, visual.size, &visual, 1.0, peek.as_ref(), &mut reg);
-        })
-    })?;
-    std::fs::write(path, png(w, h, &pixels)).map_err(|e| error(e.to_string()))
+    let (w, h) = ((WINDOW_W * SCALE).round() as u32, (WINDOW_H * SCALE).round() as u32);
+    let pixels = render_to_bitmap(w, h, SCALE, |p| p.frame(BACKDROP, 0.7, |d| stage.paint(d, &mut reg, now)))?;
+    let (x0, cw) = (((WINDOW_W - SHOWN_W) / 2.0 * SCALE) as usize, (SHOWN_W * SCALE) as usize);
+    let cropped: Vec<u8> = pixels.chunks_exact(w as usize * 4).flat_map(|row| row[x0 * 4..(x0 + cw) * 4].iter().copied()).collect();
+    std::fs::write(path, png(cw as u32, h, &cropped)).map_err(|e| error(e.to_string()))
 }
 
 fn crc32(chunks: &[&[u8]]) -> u32 {

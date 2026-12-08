@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::mem::ManuallyDrop;
 use std::time::Instant;
-use windows::core::{w, Interface, Result, PCWSTR};
+use windows::core::{w, Interface, Result, BOOL, PCWSTR};
 use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -98,6 +98,8 @@ pub enum Font {
     Wrapped,
     /// Cascadia Mono 13 bold.
     Mono,
+    /// Text 13 semibold (C# `CompactText`: tabs, compact labels).
+    Compact,
 }
 
 struct Fonts {
@@ -138,6 +140,7 @@ impl Fonts {
                 text(body, DWRITE_FONT_WEIGHT_NORMAL, 12.0, false)?,
                 wrapped,
                 text(w!("Cascadia Mono"), DWRITE_FONT_WEIGHT_BOLD, 13.0, false)?,
+                text(body, DWRITE_FONT_WEIGHT_SEMI_BOLD, 13.0, false)?,
             ];
             Ok(Self { dwrite, formats, icons: RefCell::new(Vec::new()) })
         }
@@ -163,6 +166,50 @@ impl Fonts {
         Some(f)
     }
 
+    /// A wrapping, top-aligned layout of `s` in `width` (height unbounded unless `height` is given).
+    fn wrapped(&self, s: &str, format: &IDWriteTextFormat, width: f64, height: f64) -> Option<IDWriteTextLayout> {
+        let text: Vec<u16> = s.encode_utf16().collect();
+        unsafe {
+            let layout = self.dwrite.CreateTextLayout(&text, format, width.max(0.0) as f32, height.max(0.0) as f32).ok()?;
+            layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP).ok()?;
+            layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR).ok()?;
+            Some(layout)
+        }
+    }
+
+    fn measure_wrap(&self, s: &str, font: Font, width: f64) -> f64 {
+        let Some(layout) = self.wrapped(s, self.format(font), width, 1e6) else { return 0.0 };
+        let mut m = DWRITE_TEXT_METRICS::default();
+        unsafe { _ = layout.GetMetrics(&mut m) };
+        m.height as f64
+    }
+
+    fn caret_at(&self, s: &str, font: Font, width: f64, index: usize) -> (f64, f64, f64) {
+        let Some(layout) = self.wrapped(s, self.format(font), width, 1e6) else { return (0.0, 0.0, 0.0) };
+        let (mut x, mut y, mut m) = (0.0f32, 0.0f32, DWRITE_HIT_TEST_METRICS::default());
+        unsafe { _ = layout.HitTestTextPosition(utf16_index(s, index), false, &mut x, &mut y, &mut m) };
+        (x as f64, y as f64, m.height as f64)
+    }
+
+    fn index_at(&self, s: &str, font: Font, width: f64, x: f64, y: f64) -> usize {
+        let Some(layout) = self.wrapped(s, self.format(font), width, 1e6) else { return 0 };
+        let (mut trailing, mut inside, mut m) = (BOOL::default(), BOOL::default(), DWRITE_HIT_TEST_METRICS::default());
+        unsafe { _ = layout.HitTestPoint(x as f32, y as f32, &mut trailing, &mut inside, &mut m) };
+        char_index(s, m.textPosition + if trailing.as_bool() { m.length } else { 0 })
+    }
+
+    fn range_rects(&self, s: &str, font: Font, width: f64, from: usize, to: usize) -> Vec<Rect> {
+        let (a, b) = (utf16_index(s, from.min(to)), utf16_index(s, from.max(to)));
+        let Some(layout) = self.wrapped(s, self.format(font), width, 1e6).filter(|_| b > a) else { return Vec::new() };
+        let mut n = 0u32;
+        unsafe { _ = layout.HitTestTextRange(a, b - a, 0.0, 0.0, None, &mut n) };
+        let mut m = vec![DWRITE_HIT_TEST_METRICS::default(); n as usize];
+        if unsafe { layout.HitTestTextRange(a, b - a, 0.0, 0.0, Some(&mut m), &mut n) }.is_err() {
+            return Vec::new();
+        }
+        m.iter().take(n as usize).map(|m| Rect::new(m.left as f64, m.top as f64, m.width as f64, m.height as f64)).collect()
+    }
+
     fn width(&self, s: &str, format: &IDWriteTextFormat) -> f64 {
         let text: Vec<u16> = s.encode_utf16().collect();
         unsafe {
@@ -171,6 +218,42 @@ impl Fonts {
             _ = layout.GetMetrics(&mut m);
             m.widthIncludingTrailingWhitespace as f64
         }
+    }
+}
+
+/// Text measuring without drawing (DirectWrite only, no D2D target) for `on_pointer` / `on_key`:
+/// `ctx.measure().caret_at(…)`. Same fonts and results as the `Draw` methods of the same names.
+pub struct Measure(Option<Fonts>);
+
+impl Measure {
+    pub fn new() -> Self {
+        Self(Fonts::new().map_err(|e| crate::app::log::warn(format!("text measuring unavailable: {e}"))).ok())
+    }
+
+    pub fn text_width(&self, s: &str, font: Font) -> f64 {
+        self.0.as_ref().map_or(0.0, |f| f.width(s, f.format(font)))
+    }
+
+    pub fn measure_wrap(&self, s: &str, font: Font, width: f64) -> f64 {
+        self.0.as_ref().map_or(0.0, |f| f.measure_wrap(s, font, width))
+    }
+
+    pub fn caret_at(&self, s: &str, font: Font, width: f64, index: usize) -> (f64, f64, f64) {
+        self.0.as_ref().map_or((0.0, 0.0, 0.0), |f| f.caret_at(s, font, width, index))
+    }
+
+    pub fn index_at(&self, s: &str, font: Font, width: f64, x: f64, y: f64) -> usize {
+        self.0.as_ref().map_or(0, |f| f.index_at(s, font, width, x, y))
+    }
+
+    pub fn range_rects(&self, s: &str, font: Font, width: f64, from: usize, to: usize) -> Vec<Rect> {
+        self.0.as_ref().map_or(Vec::new(), |f| f.range_rects(s, font, width, from, to))
+    }
+}
+
+impl Default for Measure {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -232,7 +315,7 @@ impl Painter {
             self.dc.SetTransform(&Matrix3x2::identity());
             self.dc.Clear(Some(&color(clear, 1.0)));
         }
-        let mut d = Draw { p: self, alpha: 1.0, clock, now: Instant::now(), now_ms: crate::agents::server::now_ms(), origin: (0.0, 0.0) };
+        let mut d = Draw { p: self, alpha: 1.0, clock, now: Instant::now(), now_ms: crate::agents::server::now_ms(), origin: (0.0, 0.0), base: Matrix3x2::identity() };
         paint(&mut d);
         unsafe { self.dc.EndDraw(None, None) }
     }
@@ -249,6 +332,29 @@ pub struct Draw<'a> {
     /// Unix milliseconds, for elapsed-time labels.
     pub now_ms: i64,
     origin: (f64, f64),
+    /// Applied after the origin: the window's alert swell and content transitions scale everything with it.
+    base: Matrix3x2,
+}
+
+/// Scales by `k` about `(cx, cy)`.
+pub fn scale_about(k: f64, cx: f64, cy: f64) -> Matrix3x2 {
+    let k = k as f32;
+    Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: cx as f32 * (1.0 - k), M32: cy as f32 * (1.0 - k) }
+}
+
+fn utf16_index(s: &str, chars: usize) -> u32 {
+    s.chars().take(chars).map(char::len_utf16).sum::<usize>() as u32
+}
+
+fn char_index(s: &str, utf16: u32) -> usize {
+    let mut units = 0;
+    for (i, c) in s.chars().enumerate() {
+        if units >= utf16 as usize {
+            return i;
+        }
+        units += c.len_utf16();
+    }
+    s.chars().count()
 }
 
 impl Draw<'_> {
@@ -260,11 +366,29 @@ impl Draw<'_> {
     /// Moves the origin to absolute `(x, y)` (the window does this before each area).
     pub fn set_origin(&mut self, x: f64, y: f64) {
         self.origin = (x, y);
-        unsafe { self.p.dc.SetTransform(&Matrix3x2::translation(x as f32, y as f32)) };
+        unsafe { self.p.dc.SetTransform(&(Matrix3x2::translation(x as f32, y as f32) * self.base)) };
     }
 
     pub fn origin(&self) -> (f64, f64) {
         self.origin
+    }
+
+    /// The window's scale on top of everything (absolute coordinates); features don't need it.
+    pub fn set_base(&mut self, base: Matrix3x2) {
+        self.base = base;
+        self.set_origin(self.origin.0, self.origin.1);
+    }
+
+    pub fn base(&self) -> Matrix3x2 {
+        self.base
+    }
+
+    /// Draws `f` with the origin moved by `(dx, dy)` (a scrolled list: `d.offset(0.0, -scroll.offset, |d| …)`).
+    pub fn offset(&mut self, dx: f64, dy: f64, f: impl FnOnce(&mut Self)) {
+        let (x, y) = self.origin;
+        self.set_origin(x + dx, y + dy);
+        f(self);
+        self.set_origin(x, y);
     }
 
     /// Draws `f` clipped to `r`.
@@ -274,6 +398,27 @@ impl Draw<'_> {
         unsafe { self.p.dc.PopAxisAlignedClip() };
     }
 
+    /// Draws `f` clipped to the rounded rectangle `r` (antialiased edge), at `opacity`.
+    pub fn clip_round(&mut self, r: Rect, radius: f64, opacity: f32, f: impl FnOnce(&mut Self)) {
+        let rr = D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: radius as f32, radiusY: radius as f32 };
+        let Ok(g) = (unsafe { self.p.factory.CreateRoundedRectangleGeometry(&rr) }) else { return f(self) };
+        let mut params = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: D2D_RECT_F { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 },
+            geometricMask: ManuallyDrop::new(g.cast::<ID2D1Geometry>().ok()),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity,
+            opacityBrush: ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+        };
+        unsafe { self.p.dc.PushLayer(&params, None) };
+        f(self);
+        unsafe {
+            self.p.dc.PopLayer();
+            ManuallyDrop::drop(&mut params.geometricMask);
+        }
+    }
+
     pub fn text(&self, s: &str, font: Font, r: Rect, c: Rgba) {
         let utf16: Vec<u16> = s.encode_utf16().collect();
         unsafe { self.p.dc.DrawText(&utf16, self.p.fonts.format(font), &r.d2d(), self.brush(c), D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL) };
@@ -281,6 +426,39 @@ impl Draw<'_> {
 
     pub fn text_width(&self, s: &str, font: Font) -> f64 {
         self.p.fonts.width(s, self.p.fonts.format(font))
+    }
+
+    /// `s` wrapped at word boundaries inside `r`, top-aligned; the last line that fits ends with «…» when more is cut.
+    pub fn text_wrap(&self, s: &str, font: Font, r: Rect, c: Rgba) {
+        let fonts = &self.p.fonts;
+        if let Some(layout) = fonts.wrapped(s, fonts.format(font), r.w, r.h) {
+            unsafe {
+                if let Ok(sign) = fonts.dwrite.CreateEllipsisTrimmingSign(&layout) {
+                    _ = layout.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_WORD, delimiter: 0, delimiterCount: 0 }, &sign);
+                }
+                self.p.dc.DrawTextLayout(pt((r.x, r.y)), &layout, self.brush(c), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        }
+    }
+
+    /// Height of `s` wrapped in `width` (for scroll extents and growing pages). Outside drawing: `FeatureCtx::measure()`.
+    pub fn measure_wrap(&self, s: &str, font: Font, width: f64) -> f64 {
+        self.p.fonts.measure_wrap(s, font, width)
+    }
+
+    /// The caret before char `index` of `s` wrapped in `width`: `(x, y, line height)` relative to the text's top-left.
+    pub fn caret_at(&self, s: &str, font: Font, width: f64, index: usize) -> (f64, f64, f64) {
+        self.p.fonts.caret_at(s, font, width, index)
+    }
+
+    /// The char index of `s` wrapped in `width` nearest to the point `(x, y)` (relative to the text's top-left).
+    pub fn index_at(&self, s: &str, font: Font, width: f64, x: f64, y: f64) -> usize {
+        self.p.fonts.index_at(s, font, width, x, y)
+    }
+
+    /// One rectangle per line covered by chars `from..to` of `s` wrapped in `width` (a selection highlight).
+    pub fn range_rects(&self, s: &str, font: Font, width: f64, from: usize, to: usize) -> Vec<Rect> {
+        self.p.fonts.range_rects(s, font, width, from, to)
     }
 
     /// A Segoe Fluent Icons glyph (`"\u{E768}"`) of `size` DIP centered in `r`.
@@ -293,6 +471,21 @@ impl Draw<'_> {
     pub fn round(&self, r: Rect, radius: f64, c: Rgba) {
         let rr = D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: radius as f32, radiusY: radius as f32 };
         unsafe { self.p.dc.FillRoundedRectangle(&rr, self.brush(c)) };
+    }
+
+    /// A soft glow (or shadow) around the rounded rect `r`: `spread` DIP of rings fading out, peak `c.3` at the edge.
+    // ponytail: stacked rings instead of a D2D shadow effect — no offscreen bitmap per frame; looks the same at 20-30 DIP
+    pub fn glow(&self, r: Rect, radius: f64, spread: f64, c: Rgba) {
+        const RINGS: usize = 12;
+        // nested fills add up: ring i carries the drop of the (1 − d/spread)² profile between its edge and the next
+        let profile = |t: f64| (1.0 - t).powi(2);
+        for i in (1..=RINGS).rev() {
+            let (t0, t1) = ((i - 1) as f64 / RINGS as f64, i as f64 / RINGS as f64);
+            let a = c.3 * (profile(t0) - profile(t1)) as f32;
+            let grow = spread * t1;
+            let ring = Rect { x: r.x - grow, y: r.y - grow, w: r.w + 2.0 * grow, h: r.h + 2.0 * grow };
+            self.round(ring, radius + grow, (c.0, c.1, c.2, a));
+        }
     }
 
     pub fn stroke_round(&self, r: Rect, radius: f64, width: f64, c: Rgba) {
@@ -334,37 +527,6 @@ impl Draw<'_> {
                         _ => sink.EndFigure(D2D1_FIGURE_END_CLOSED),
                     }
                 }
-                sink.Close()?;
-                Ok(g)
-            }
-        };
-        if let Ok(g) = build() {
-            unsafe { self.p.dc.FillGeometry(&g, self.brush(c), None) };
-        }
-    }
-
-    /// Fills a figure built from absolute lines and elliptic arcs (the island outline).
-    pub fn fill_figure(&self, start: (f64, f64), segs: &[crate::island::shape::Seg], c: Rgba) {
-        use crate::island::shape::Seg;
-        let build = || -> Result<ID2D1PathGeometry1> {
-            unsafe {
-                let g = self.p.factory.CreatePathGeometry()?;
-                let sink = g.Open()?;
-                sink.SetFillMode(D2D1_FILL_MODE_WINDING);
-                sink.BeginFigure(pt(start), D2D1_FIGURE_BEGIN_FILLED);
-                for seg in segs {
-                    match *seg {
-                        Seg::Line(to) => sink.AddLine(pt(to)),
-                        Seg::Arc { to, rx, ry, clockwise } => sink.AddArc(&D2D1_ARC_SEGMENT {
-                            point: pt(to),
-                            size: D2D_SIZE_F { width: rx as f32, height: ry as f32 },
-                            rotationAngle: 0.0,
-                            sweepDirection: if clockwise { D2D1_SWEEP_DIRECTION_CLOCKWISE } else { D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE },
-                            arcSize: D2D1_ARC_SIZE_SMALL,
-                        }),
-                    }
-                }
-                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
                 sink.Close()?;
                 Ok(g)
             }
@@ -514,4 +676,24 @@ pub fn render_to_bitmap(w: u32, h: u32, scale: f64, paint: impl FnOnce(&Painter)
 /// A windows-rs error carrying a message (file IO in `--shot`).
 pub fn error(message: impl AsRef<str>) -> windows::core::Error {
     windows::core::Error::new(windows::core::HRESULT(-1), message.as_ref())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn measure_wraps_finds_carets_and_selection_lines_without_a_target() {
+        let m = Measure::new();
+        let one = m.measure_wrap("Привет", Font::Body, 400.0);
+        let long = "слово ".repeat(30);
+        assert!(m.measure_wrap(&long, Font::Body, 120.0) > one * 3.0, "wraps into several lines");
+        let (x0, ..) = m.caret_at("Привет", Font::Body, 400.0, 0);
+        let (x3, ..) = m.caret_at("Привет", Font::Body, 400.0, 3);
+        assert!(x0 == 0.0 && x3 > 0.0);
+        assert_eq!(m.index_at("Привет", Font::Body, 400.0, x3 + 0.5, 5.0), 3);
+        assert_eq!(m.index_at("a😀b", Font::Body, 400.0, 1000.0, 5.0), 3, "chars, not UTF-16 units");
+        assert_eq!(m.range_rects(&long, Font::Body, 120.0, 0, long.chars().count()).len() as f64, (m.measure_wrap(&long, Font::Body, 120.0) / one).round());
+        assert!(m.range_rects("abc", Font::Body, 400.0, 2, 2).is_empty());
+    }
 }

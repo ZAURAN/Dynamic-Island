@@ -121,25 +121,141 @@ impl PeekQueue {
 mod tests {
     use super::*;
 
-    fn peek(key: &str, priority: i32, sticky: bool) -> PeekRequest {
-        PeekRequest { kind: Kind::Media, key: key.into(), duration: Duration::from_secs(2), sticky, priority, payload: PeekPayload::none() }
+    thread_local! { static T0: Instant = Instant::now(); }
+
+    fn at(seconds: f64) -> Instant {
+        T0.with(|t| *t + Duration::from_secs_f64(seconds))
+    }
+
+    fn p(key: &str, seconds: f64, priority: i32, sticky: bool, payload: i32) -> PeekRequest {
+        PeekRequest { kind: Kind::Media, key: key.into(), duration: Duration::from_secs_f64(seconds), sticky, priority, payload: PeekPayload::new(payload) }
+    }
+
+    fn key(q: &PeekQueue) -> Option<&str> {
+        q.current.as_ref().map(|c| c.key.as_str())
+    }
+
+    fn payload(q: &PeekQueue) -> Option<i32> {
+        q.current.as_ref().and_then(|c| c.payload.get::<i32>().copied())
     }
 
     #[test]
-    fn peek_higher_priority_preempts_and_sticky_returns() {
-        let t = Instant::now();
-        let s = |n: f64| t + Duration::from_secs_f64(n);
+    fn shows_then_expires_after_duration() {
         let mut q = PeekQueue::default();
-        q.enqueue(peek("low", 10, true), s(0.0));
-        assert!(q.tick(s(0.0)));
-        q.enqueue(peek("high", 50, false), s(0.1));
-        assert!(!q.tick(s(0.5)), "0.8 s gap between changes");
-        assert!(q.tick(s(0.9)));
-        assert_eq!(q.current.as_ref().unwrap().key, "high");
-        assert!(q.tick(s(2.9)), "transient high ends");
-        assert!(q.current.is_none());
-        assert!(q.tick(s(3.8)), "preempted sticky comes back");
-        assert_eq!(q.current.as_ref().unwrap().key, "low");
+        q.enqueue(p("a", 2.0, 10, false, 0), at(0.0));
+        assert!(q.tick(at(0.0)));
+        assert_eq!(key(&q), Some("a"));
+        assert!(!q.tick(at(1.9)));
+        assert!(q.tick(at(2.0)));
+        assert!(q.current.is_none() && q.is_empty());
     }
 
+    #[test]
+    fn same_key_as_current_replaces_payload_and_restarts_timer() {
+        let mut q = PeekQueue::default();
+        q.enqueue(p("vol", 1.5, 10, false, 10), at(0.0));
+        q.tick(at(0.0));
+        q.enqueue(p("vol", 1.5, 10, false, 20), at(1.0));
+        q.tick(at(1.0));
+        assert_eq!(payload(&q), Some(20));
+        q.tick(at(2.0));
+        assert_eq!(payload(&q), Some(20), "would have expired at 1.5 without the restart");
+        q.tick(at(2.5));
+        assert!(q.current.is_none());
+        q.tick(at(10.0));
+        assert!(q.current.is_none(), "nothing was queued behind it");
+    }
+
+    #[test]
+    fn same_key_already_queued_is_replaced_in_place() {
+        let mut q = PeekQueue::default();
+        q.enqueue(p("x", 1.0, 10, false, 0), at(0.0));
+        q.tick(at(0.0));
+        q.enqueue(p("track", 3.0, 10, false, 1), at(0.0));
+        q.enqueue(p("track", 3.0, 10, false, 2), at(0.0));
+        q.tick(at(1.0));
+        q.tick(at(1.8));
+        assert_eq!(payload(&q), Some(2));
+        q.tick(at(4.8));
+        q.tick(at(5.6));
+        assert!(q.current.is_none() && q.is_empty());
+    }
+
+    #[test]
+    fn next_peek_waits_at_least_0_8_s() {
+        let mut q = PeekQueue::default();
+        q.enqueue(p("a", 1.0, 10, false, 0), at(0.0));
+        q.enqueue(p("b", 1.0, 10, false, 0), at(0.0));
+        q.tick(at(0.0));
+        q.tick(at(1.0));
+        assert!(q.current.is_none());
+        assert!(!q.tick(at(1.7)));
+        assert!(q.current.is_none() && !q.is_empty());
+        assert!(q.tick(at(1.8)));
+        assert_eq!(key(&q), Some("b"));
+    }
+
+    #[test]
+    fn higher_priority_jumps_the_queue() {
+        let mut q = PeekQueue::default();
+        q.enqueue(p("cur", 1.0, 10, false, 0), at(0.0));
+        q.tick(at(0.0));
+        q.enqueue(p("low", 1.0, 20, false, 0), at(0.0));
+        q.enqueue(p("high", 1.0, 90, false, 0), at(0.0));
+        q.tick(at(1.0));
+        q.tick(at(1.8));
+        assert_eq!(key(&q), Some("high"));
+    }
+
+    #[test]
+    fn higher_priority_preempts_a_lower_current_but_not_faster_than_0_8_s() {
+        let mut q = PeekQueue::default();
+        q.enqueue(p("track", 3.0, 60, false, 0), at(0.0));
+        q.tick(at(0.0));
+        q.enqueue(p("perm", 0.0, 100, true, 0), at(0.3));
+        q.tick(at(0.3));
+        assert_eq!(key(&q), Some("track"));
+        q.tick(at(0.8));
+        assert_eq!(key(&q), Some("perm"));
+    }
+
+    #[test]
+    fn sticky_stays_until_dismissed_and_equal_priority_does_not_preempt_it() {
+        let mut q = PeekQueue::default();
+        q.enqueue(p("perm", 0.0, 100, true, 0), at(0.0));
+        q.tick(at(0.0));
+        q.enqueue(p("perm2", 1.0, 100, false, 0), at(0.0));
+        q.tick(at(60.0));
+        assert_eq!(key(&q), Some("perm"));
+        q.dismiss("perm", at(60.0));
+        assert!(q.current.is_none());
+        q.tick(at(60.5));
+        assert!(q.current.is_none());
+        q.tick(at(60.8));
+        assert_eq!(key(&q), Some("perm2"));
+    }
+
+    #[test]
+    fn preempted_sticky_comes_back_after_the_higher_one() {
+        let mut q = PeekQueue::default();
+        q.enqueue(p("timer-done", 0.0, 90, true, 0), at(0.0));
+        q.tick(at(0.0));
+        q.enqueue(p("perm", 0.0, 100, true, 0), at(1.0));
+        q.tick(at(1.0));
+        assert_eq!(key(&q), Some("perm"));
+        q.dismiss("perm", at(1.0));
+        q.tick(at(2.0));
+        assert_eq!(key(&q), Some("timer-done"));
+    }
+
+    #[test]
+    fn dismiss_removes_a_queued_request() {
+        let mut q = PeekQueue::default();
+        q.enqueue(p("a", 1.0, 10, false, 0), at(0.0));
+        q.tick(at(0.0));
+        q.enqueue(p("b", 1.0, 10, false, 0), at(0.0));
+        q.dismiss("b", at(0.0));
+        q.tick(at(5.0));
+        assert!(q.current.is_none() && q.is_empty());
+    }
 }

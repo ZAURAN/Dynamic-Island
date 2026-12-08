@@ -1,5 +1,6 @@
 //! Pure island logic, ported from the C# `Core/Island`: no Win32, no drawing, time injected where it matters.
 
+pub mod dots;
 pub mod hub;
 pub mod layout;
 pub mod motion;

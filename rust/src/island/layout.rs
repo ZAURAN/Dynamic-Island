@@ -21,9 +21,8 @@ pub const TOP_GAP: f64 = 8.0;
 pub const BUBBLE_GAP: f64 = 6.0;
 pub const HOVER_MARGIN: f64 = 24.0;
 pub const WINDOW_W: f64 = 760.0;
-pub const WINDOW_H: f64 = 460.0;
-/// Concave shoulders of the current notch outline (task 02 replaces the notch with the floating capsule).
-pub const SHOULDER_RADIUS: f64 = 8.0;
+/// Taller than the largest island by the gap: the shape floats `TOP_GAP` below the window top, shadow and glow fit.
+pub const WINDOW_H: f64 = 460.0 + TOP_GAP;
 
 pub fn compact(content_w: f64) -> IslandSize {
     size(content_w.clamp(140.0, 420.0), 36.0, 18.0)
@@ -43,5 +42,17 @@ mod tests {
         assert_eq!(compact(999.0).w, 420.0);
         assert_eq!(expanded(10.0).h, 200.0);
         assert_eq!(expanded(999.0).h, 400.0);
+    }
+
+    #[test]
+    fn radii_are_half_heights_for_the_capsules() {
+        assert_eq!(IDLE_PILL, IslandSize { w: 180.0, h: 30.0, r: 15.0 });
+        assert_eq!(IDLE_SLIVER, IslandSize { w: 120.0, h: 5.0, r: 2.5 });
+        assert_eq!(PEEK, IslandSize { w: 400.0, h: 76.0, r: 28.0 });
+        assert_eq!(compact(300.0), IslandSize { w: 300.0, h: 36.0, r: 18.0 });
+        assert_eq!(expanded(300.0), IslandSize { w: 560.0, h: 300.0, r: 36.0 });
+        assert_eq!(BUBBLE.r, 18.0);
+        assert_eq!(TOP_GAP, 8.0);
+        assert_eq!((WINDOW_W, WINDOW_H), (760.0, 468.0));
     }
 }

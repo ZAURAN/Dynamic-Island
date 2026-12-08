@@ -1,128 +1,44 @@
-//! The island window: one transparent topmost no-activate popup, springs, hover, timers, input routed to features.
-//! Task 02 replaces the notch with the floating capsule, adds the bubble, tucking, monitors and drag and drop.
+//! The island window (C# `IslandWindow` plumbing): one transparent topmost no-activate popup on the chosen monitor,
+//! frames only while something moves, cursor polling for hover and click-through, input routed to features,
+//! fullscreen hiding and tucking, keyboard focus mode, file drops. What is drawn lives in `ui::stage`.
 
-use super::render::{Draw, Font, Gfx, Point, Rect, Rgba};
-use super::widgets::{BLACK, BUTTON_FILL, SECONDARY, WHITE};
+use super::droptarget::DropTarget;
+use super::render::{Gfx, Point, Rgba};
+use super::stage::{reduced_motion, tuck_probe_half_width, Stage, TUCK_PROBE_H};
 use crate::app::settings::AppSettings;
 use crate::app::{log, with_app};
 use crate::features::{guard, Area, FeatureCtx, Key, Pointer, PointerKind, Registry};
-use crate::island::layout::{IslandSize, HOVER_MARGIN, IDLE_PILL, SHOULDER_RADIUS, WINDOW_H, WINDOW_W};
-use crate::island::motion::{HoverDwell, Spring};
-use crate::island::peek::PeekRequest;
-use crate::island::presenter::{compute, IslandVisual, PresenterInput};
-use crate::island::shape::outline;
+use crate::island::layout::{WINDOW_H, WINDOW_W};
 use crate::island::{IslandMode, Kind};
-use crate::platform::{foreground, monitors};
+use crate::platform::foreground::{self, Watcher, WM_FOREGROUND, WM_FOREGROUND_MOVED};
+use crate::platform::monitors::{self, MonitorInfo};
+use std::path::PathBuf;
 use std::time::Instant;
 use windows::core::{w, Result};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Ole::OleInitialize;
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_MENU, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-pub const PAGE_PADDING: f64 = 20.0;
-const TAB_Y: f64 = 12.0;
-const TAB_H: f64 = 30.0;
-/// Top of the page area, under the tab strip.
-pub const CONTENT_TOP: f64 = 52.0;
-/// Everything around the page content: tab strip above, padding below.
-pub const PAGE_CHROME: f64 = CONTENT_TOP + PAGE_PADDING;
 const CLEAR: Rgba = (0.0, 0.0, 0.0, 0.0);
 
 const FRAME_TIMER: usize = 1;
 const CURSOR_TIMER: usize = 2;
-const SLOW_TIMER: usize = 3;
-
-/// Paints the island for `visual` (shared by the window and `--shot`); returns the tab rectangles for clicks.
-pub fn paint(d: &mut Draw, shape: IslandSize, visual: &IslandVisual, alpha: f32, peek: Option<&PeekRequest>, reg: &mut Registry) -> Vec<(Kind, Rect)> {
-    let mut tabs = Vec::new();
-    let Some(o) = outline(shape, WINDOW_W / 2.0, SHOULDER_RADIUS) else { return tabs };
-    d.set_origin(0.0, 0.0);
-    d.fill_figure(o.start, &o.segs, BLACK);
-    if alpha <= 0.01 {
-        return tabs;
-    }
-    d.alpha = alpha;
-    let left = WINDOW_W / 2.0 - shape.w / 2.0;
-    d.clip(Rect::new(left, 0.0, shape.w, shape.h), |d| match visual.mode {
-        IslandMode::Compact => {
-            if let Some(f) = visual.content.and_then(|k| reg.get(k)) {
-                d.set_origin(left, 0.0);
-                let half = shape.w / 2.0;
-                guard("draw compact", || f.draw_compact(d, Rect::new(0.0, 0.0, half, shape.h), Rect::new(half, 0.0, half, shape.h)));
-            }
-        }
-        IslandMode::Peek => {
-            if let (Some(p), Some(f)) = (peek, visual.content.and_then(|k| reg.get(k))) {
-                d.set_origin(left, 0.0);
-                guard("draw peek", || f.draw_peek(d, Rect::new(0.0, 0.0, shape.w, shape.h), &p.payload));
-            }
-        }
-        IslandMode::Expanded => {
-            let mut x = left + PAGE_PADDING;
-            for (kind, glyph, title) in reg.tabs() {
-                let w = 11.0 + 13.0 + 6.0 + d.text_width(title, Font::Body) + 13.0;
-                let r = Rect::new(x, TAB_Y, w, TAB_H);
-                let on = visual.content == Some(kind);
-                if on {
-                    d.round(r, TAB_H / 2.0, BUTTON_FILL);
-                }
-                let c = if on { WHITE } else { SECONDARY };
-                d.icon(glyph, 14.0, Rect::new(x + 10.0, TAB_Y, 15.0, TAB_H), c);
-                d.text(title, Font::Body, Rect { x: x + 30.0, w: w - 30.0 - 13.0 + 2.0, ..r }, c);
-                tabs.push((kind, r));
-                x += w + 4.0;
-            }
-            if let Some(f) = visual.content.and_then(|k| reg.get(k)) {
-                let page = Rect::new(0.0, 0.0, shape.w - 2.0 * PAGE_PADDING, (shape.h - PAGE_CHROME).max(0.0));
-                d.set_origin(left + PAGE_PADDING, CONTENT_TOP);
-                d.clip(Rect { x: -PAGE_PADDING, w: shape.w, ..page }, |d| {
-                    guard("draw page", || f.draw_page(d, page));
-                });
-            }
-        }
-        _ => {}
-    });
-    d.set_origin(0.0, 0.0);
-    tabs
-}
-
-pub struct Island {
-    hwnd: HWND,
-    gfx: Gfx,
-    scale: f64,
-    left_px: f64,
-    monitor: RECT,
-    w: Spring,
-    h: Spring,
-    r: Spring,
-    alpha: Spring,
-    hover: HoverDwell,
-    input: PresenterInput,
-    visual: IslandVisual,
-    requested_page: Option<Kind>,
-    period: u32,
-    last_frame: Instant,
-    click_through: bool,
-    shown: bool,
-    started: Instant,
-    tabs: Vec<(Kind, Rect)>,
-    captured: Option<(Kind, Area)>,
-    over: Option<(Kind, Area, Point)>,
-    wants_frames: bool,
-    hide_in_fullscreen: bool,
-    high_surrogate: Option<u16>,
-}
+/// While hidden by fullscreen: leaving it doesn't always change the foreground (window closed → nothing active).
+const FULLSCREEN_POLL: usize = 3;
+const LOCATION_DEBOUNCE: usize = 4;
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
-        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         // ponytail: right click quits until the tray menu (task 08) exists
         WM_RBUTTONUP => {
             with_app(|app| app.quit());
             return LRESULT(0);
         }
+        // Alt+F4 in focus mode must not end the program: only `App::quit` does
+        WM_CLOSE => return LRESULT(0),
         WM_DESTROY => {
             PostQuitMessage(0);
             return LRESULT(0);
@@ -131,7 +47,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     }
     match with_app(|app| app.dispatch(msg, w, l)) {
         Some(Some(r)) => r,
-        _ => DefWindowProcW(hwnd, msg, w, l),
+        _ if msg == WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        _ => unsafe { DefWindowProcW(hwnd, msg, w, l) },
     }
 }
 
@@ -140,62 +57,92 @@ fn mods() -> (bool, bool, bool) {
     (down(VK_CONTROL.0), down(VK_SHIFT.0), down(VK_MENU.0))
 }
 
+pub struct Island {
+    hwnd: HWND,
+    gfx: Option<Gfx>,
+    monitor: MonitorInfo,
+    /// Window top-left in physical pixels.
+    origin_px: (i32, i32),
+    stage: Stage,
+    period: u32,
+    last_frame: Instant,
+    click_through: bool,
+    shown: bool,
+    started: Instant,
+    captured: Option<(Kind, Area)>,
+    over: Option<(Kind, Area, Point)>,
+    wants_frames: bool,
+    dirty: bool,
+    hide_in_fullscreen: bool,
+    tuck_over_windows: bool,
+    monitor_name: Option<String>,
+    watcher: Option<Watcher>,
+    _drop: Option<DropTarget>,
+    /// The feature holding the keyboard (focus mode) and the window to give it back to.
+    focus: Option<Kind>,
+    previous_foreground: HWND,
+    /// The feature that took the file drag in progress.
+    drag: Option<Kind>,
+    high_surrogate: Option<u16>,
+}
+
 impl Island {
-    pub fn create(_ctx: &FeatureCtx) -> Result<Self> {
+    pub fn create(ctx: &FeatureCtx) -> Result<Self> {
         unsafe {
             _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            if let Err(e) = OleInitialize(None) {
+                log::warn(format!("OleInitialize failed, no file drops: {e}"));
+            }
             let instance = GetModuleHandleW(None)?;
             let class = w!("DynamicIslandRust");
-            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: instance.into(), lpszClassName: class, ..Default::default() });
-            let (monitor, scale) = monitors::primary();
-            let (win_w, win_h) = ((WINDOW_W * scale).ceil() as i32, (WINDOW_H * scale).ceil() as i32);
-            let left = monitor.left + (monitor.right - monitor.left - win_w) / 2;
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: instance.into(), lpszClassName: class, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
+            let settings = ctx.settings();
+            let monitor = monitors::resolve(settings.monitor_device_name.as_deref());
+            let (x, y, w, h) = placement(&monitor);
             let hwnd = CreateWindowExW(
-                WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
                 class,
                 w!("Dynamic Island"),
                 WS_POPUP,
-                left,
-                monitor.top,
-                win_w,
-                win_h,
+                x,
+                y,
+                w,
+                h,
                 None,
                 None,
                 Some(instance.into()),
                 None,
             )?;
-            let gfx = Gfx::new(hwnd, win_w as u32, win_h as u32, scale)?;
-            let (response, damping) = (0.42, 0.78);
-            let idle = IDLE_PILL;
+            // WS_EX_TRANSPARENT lets clicks through only together with WS_EX_LAYERED; fully opaque, DComp draws the pixels
+            SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
+            let gfx = Gfx::new(hwnd, w as u32, h as u32, monitor.scale)?;
+            log::info(format!("island window {w}x{h} px at scale {} on {}", monitor.scale, monitor.device_name));
             let island = Self {
                 hwnd,
-                gfx,
-                scale,
-                left_px: left as f64,
+                gfx: Some(gfx),
+                origin_px: (x, y),
+                monitor_name: settings.monitor_device_name.clone(),
                 monitor,
-                w: Spring::new(idle.w, response, damping),
-                h: Spring::new(idle.h, response, damping),
-                r: Spring::new(idle.r, response, damping),
-                alpha: Spring::new(1.0, 0.25, 1.0),
-                hover: HoverDwell::default(),
-                input: PresenterInput::default(),
-                visual: IslandVisual::default(),
-                requested_page: None,
+                stage: Stage::new(reduced_motion()),
                 period: 0,
                 last_frame: Instant::now(),
                 click_through: true,
                 shown: false,
                 started: Instant::now(),
-                tabs: Vec::new(),
                 captured: None,
                 over: None,
                 wants_frames: false,
-                hide_in_fullscreen: true,
+                dirty: true,
+                hide_in_fullscreen: settings.hide_in_fullscreen,
+                tuck_over_windows: settings.tuck_over_windows,
+                watcher: Some(Watcher::new(hwnd)),
+                _drop: DropTarget::register(hwnd),
+                focus: None,
+                previous_foreground: HWND::default(),
+                drag: None,
                 high_surrogate: None,
             };
             SetTimer(Some(hwnd), CURSOR_TIMER, 50, None);
-            SetTimer(Some(hwnd), SLOW_TIMER, 1000, None);
-            log::info(format!("island window {}x{} px at scale {scale}", win_w, win_h));
             Ok(island)
         }
     }
@@ -205,23 +152,57 @@ impl Island {
     }
 
     pub fn apply_settings(&mut self, s: &AppSettings) {
-        self.input.idle_style = s.idle_style;
+        self.stage.set_idle_style(s.idle_style);
         self.hide_in_fullscreen = s.hide_in_fullscreen;
-        self.input.hidden_by_fullscreen = s.hide_in_fullscreen && foreground::is_fullscreen(self.hwnd, self.monitor);
+        self.tuck_over_windows = s.tuck_over_windows;
+        if s.monitor_device_name != self.monitor_name {
+            self.monitor_name = s.monitor_device_name.clone();
+            self.move_to_monitor();
+        }
+        self.evaluate_fullscreen();
     }
 
     pub fn set_hidden_by_user(&mut self, hidden: bool) {
-        self.input.hidden_by_user = hidden;
+        self.stage.set_hidden_by_user(hidden);
     }
 
-    fn moving(&self) -> bool {
-        let settled = |s: &Spring| (s.value - s.target).abs() < 0.01 && s.velocity.abs() < 0.01;
-        !(settled(&self.w) && settled(&self.h) && settled(&self.r) && settled(&self.alpha))
+    pub fn is_dragging(&self) -> bool {
+        self.drag.is_some()
     }
 
-    /// One timer, as slow as what is on screen allows; none at rest.
+    /// Re-reads the monitor (setting, DPI, displays changed), moves and resizes the window to it.
+    fn move_to_monitor(&mut self) {
+        self.monitor = monitors::resolve(self.monitor_name.as_deref());
+        let (x, y, w, h) = placement(&self.monitor);
+        self.origin_px = (x, y);
+        unsafe { _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE) };
+        // a new size or DPI: a new swap chain
+        self.gfx = None;
+        self.gfx = Gfx::new(self.hwnd, w as u32, h as u32, self.monitor.scale).map_err(|e| log::warn(format!("render setup failed: {e}"))).ok();
+        self.dirty = true;
+        log::info(format!("island on {} ({}x{} px, scale {})", self.monitor.device_name, w, h, self.monitor.scale));
+    }
+
+    /// Fullscreen app on our monitor → hide; a window reaching under the island → tuck.
+    fn evaluate_fullscreen(&mut self) {
+        let hidden = self.hide_in_fullscreen && foreground::is_fullscreen(self.hwnd, self.monitor.bounds);
+        if self.stage.set_hidden_by_fullscreen(hidden) {
+            log::info(format!("island hidden by fullscreen: {hidden}"));
+            unsafe {
+                if hidden {
+                    SetTimer(Some(self.hwnd), FULLSCREEN_POLL, 1000, None);
+                } else {
+                    _ = KillTimer(Some(self.hwnd), FULLSCREEN_POLL);
+                }
+            }
+        }
+        let scale = self.monitor.scale;
+        let tucked = self.tuck_over_windows && foreground::is_under_island(self.hwnd, self.monitor.bounds, (tuck_probe_half_width() * scale) as i32, (TUCK_PROBE_H * scale) as i32);
+        self.stage.set_tucked(tucked);
+    }
+
     fn schedule(&mut self) {
-        let period = if self.moving() {
+        let period = if self.stage.animating(Instant::now()) {
             15
         } else if self.wants_frames {
             33
@@ -244,78 +225,45 @@ impl Island {
         }
     }
 
-    /// Catches up with the hub and the features after any event.
+    /// Catches up with the hub and the features after any event; draws only when something changed.
     pub fn sync(&mut self, reg: &mut Registry, ctx: &FeatureCtx) {
-        let (page, _pulse, redraw) = {
-            let mut hub = ctx.hub();
-            (hub.take_requested_page(), hub.take_pulse(), hub.take_redraw())
-        };
-        // ponytail: the timer's pulse is drawn by task 02
-        if let Some(kind) = page {
-            self.requested_page = Some(kind);
-            self.hover.enter();
-            self.input.hovering = true;
-        }
-        if !self.recompute(reg, ctx) && redraw {
-            self.draw(reg, ctx);
-        }
-    }
-
-    /// True if the visual changed (and was drawn).
-    fn recompute(&mut self, reg: &mut Registry, ctx: &FeatureCtx) -> bool {
-        let (primary, secondary, peek) = {
-            let hub = ctx.hub();
-            (hub.primary(), hub.secondary(), hub.current_peek().map(|p| p.kind))
-        };
-        self.input.primary = primary;
-        self.input.secondary = secondary;
-        self.input.peek = peek;
-        self.input.compact_content_w = primary.and_then(|k| reg.get(k)).map_or(140.0, |f| f.compact_width());
-        let tabs: Vec<Kind> = reg.tabs().into_iter().map(|t| t.0).collect();
-        let page = self.requested_page.or(primary).filter(|k| tabs.contains(k)).or(tabs.first().copied());
-        self.input.requested_page = page;
-        self.input.expanded_page_h = PAGE_CHROME + page.and_then(|k| reg.get(k)).map_or(0.0, |f| f.page_height());
-        let v = compute(&self.input);
-        ctx.set_visual(v);
-        if v == self.visual {
-            return false;
-        }
-        if (v.mode, v.content) != (self.visual.mode, self.visual.content) {
-            self.alpha.value = 0.0;
-            self.alpha.velocity = 0.0;
-            self.alpha.target = 1.0;
-        }
-        self.visual = v;
-        self.w.target = v.size.w;
-        self.h.target = v.size.h;
-        self.r.target = v.size.r;
-        if !self.shown && v.mode != IslandMode::Hidden {
+        let now = Instant::now();
+        self.sync_focus(reg, now);
+        let redraw = ctx.hub().take_redraw();
+        let pin = self.focus.is_some() || self.drag.is_some();
+        let changed = self.stage.sync(reg, ctx, pin, now);
+        ctx.set_visual(self.stage.visual());
+        if !self.shown && !self.stage.wants_hidden() {
             self.shown = true;
             unsafe { _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
+            foreground::reassert_topmost(self.hwnd);
         }
-        self.draw(reg, ctx);
+        if changed || redraw || std::mem::take(&mut self.dirty) {
+            self.draw(reg);
+        }
         self.schedule();
-        true
     }
 
-    fn draw(&mut self, reg: &mut Registry, ctx: &FeatureCtx) {
-        let peek = ctx.hub().current_peek().cloned();
-        let shape = IslandSize { w: self.w.value, h: self.h.value, r: self.r.value };
-        let (visual, alpha) = (self.visual, self.alpha.value.clamp(0.0, 1.0) as f32);
-        let mut tabs = Vec::new();
-        let drawn = self.gfx.painter.frame(CLEAR, self.started.elapsed().as_secs_f64(), |d| tabs = paint(d, shape, &visual, alpha, peek.as_ref(), reg)).and_then(|_| self.gfx.present());
-        self.tabs = tabs;
+    fn draw(&mut self, reg: &mut Registry) {
+        let now = Instant::now();
+        let Some(gfx) = &self.gfx else { return self.recreate_device() };
+        let stage = &mut self.stage;
+        let drawn = gfx.painter.frame(CLEAR, self.started.elapsed().as_secs_f64(), |d| stage.paint(d, reg, now)).and_then(|_| gfx.present());
         if let Err(e) = drawn {
-            // a lost device (driver update, GPU reset) must not leave the island dead
+            // a lost device (driver update, GPU reset, sleep) must not leave the island dead
             log::warn(format!("render failed, recreating the device: {e}"));
-            let (w, h) = ((WINDOW_W * self.scale).ceil() as u32, (WINDOW_H * self.scale).ceil() as u32);
-            if let Ok(fresh) = Gfx::new(self.hwnd, w, h, self.scale) {
-                self.gfx = fresh;
-            }
+            self.recreate_device();
         }
     }
 
-    fn tick_features(&mut self, reg: &mut Registry, now: Instant) -> bool {
+    fn recreate_device(&mut self) {
+        let (_, _, w, h) = placement(&self.monitor);
+        self.gfx = None;
+        self.gfx = Gfx::new(self.hwnd, w as u32, h as u32, self.monitor.scale).ok();
+        self.dirty = true;
+    }
+
+    fn tick_features(reg: &mut Registry, now: Instant) -> bool {
         let mut any = false;
         for f in reg.active() {
             any |= guard("tick", || f.tick(now)).unwrap_or(false);
@@ -323,16 +271,15 @@ impl Island {
         any
     }
 
-    fn on_frame(&mut self, reg: &mut Registry, ctx: &FeatureCtx) {
+    fn on_frame(&mut self, reg: &mut Registry) {
         let now = Instant::now();
         let dt = (now - self.last_frame).as_secs_f64().min(1.0 / 30.0);
         self.last_frame = now;
-        for s in [&mut self.w, &mut self.h, &mut self.r, &mut self.alpha] {
-            s.step(dt);
-        }
-        self.wants_frames = self.tick_features(reg, now);
-        self.draw(reg, ctx);
-        if !self.moving() && self.visual.mode == IslandMode::Hidden && self.shown {
+        let moving = self.stage.step(dt, now);
+        self.wants_frames = Self::tick_features(reg, now);
+        self.draw(reg);
+        if !moving && self.stage.wants_hidden() && self.shown {
+            // nothing left to draw: get out of the way of fullscreen apps
             self.shown = false;
             unsafe { _ = ShowWindow(self.hwnd, SW_HIDE) };
         }
@@ -342,32 +289,32 @@ impl Island {
     fn cursor_dip(&self) -> Option<(f64, f64)> {
         let mut p = POINT::default();
         unsafe { GetCursorPos(&mut p) }.ok()?;
-        Some(((p.x as f64 - self.left_px) / self.scale, (p.y - self.monitor.top) as f64 / self.scale))
+        let s = self.monitor.scale;
+        Some(((p.x - self.origin_px.0) as f64 / s, (p.y - self.origin_px.1) as f64 / s))
     }
 
     fn on_cursor(&mut self, reg: &mut Registry, ctx: &FeatureCtx) {
         let now = Instant::now();
         if let Some((x, y)) = self.cursor_dip().filter(|_| self.shown) {
-            let (half, h) = (self.w.value.max(0.0) / 2.0, self.h.value.max(0.0));
-            let dx = (x - WINDOW_W / 2.0).abs();
-            let inside = dx <= half && (0.0..=h).contains(&y);
-            let near = dx <= half + HOVER_MARGIN && y <= h + HOVER_MARGIN;
+            let inside = self.stage.hit(x, y);
             self.set_click_through(!inside);
-            self.track_over(if inside { self.area_at(x, y) } else { None }, reg);
-            if self.hover.update(inside, near, now) {
-                if self.hover.hovering {
-                    self.prefer_peek_page(reg);
-                } else {
-                    self.requested_page = None;
-                }
-                self.input.hovering = self.hover.hovering;
+            let area = if inside { self.stage.area_at(x, y) } else { None };
+            self.track_over(area, reg);
+            let hot = self.stage.tab_at(x, y);
+            if hot != self.stage.hot_tab {
+                self.stage.hot_tab = hot;
+                self.dirty = true;
+            }
+            if self.stage.on_cursor(x, y, reg, ctx, now) {
+                self.dirty = true;
             }
         }
-        ctx.hub().tick(now);
-        if self.tick_features(reg, now) {
+        if ctx.hub().tick(now) {
+            self.dirty = true;
+        }
+        if Self::tick_features(reg, now) {
             self.wants_frames = true;
-            self.draw(reg, ctx);
-            self.schedule();
+            self.dirty = true;
         }
     }
 
@@ -375,24 +322,23 @@ impl Island {
     fn track_over(&mut self, now: Option<(Kind, Area, Point)>, reg: &mut Registry) {
         if let Some((kind, area, pos)) = self.over {
             if now.map(|n| (n.0, n.1)) != Some((kind, area)) {
-                if let Some(f) = reg.get(kind) {
-                    guard("pointer", || f.on_pointer(&Pointer { kind: PointerKind::Leave, pos }, area));
-                }
+                Self::send(reg, kind, area, PointerKind::Leave, pos);
+                self.dirty = true;
             }
         }
         if let Some((kind, area, pos)) = now {
-            if self.over.map(|o| o.2) != Some(pos) {
-                if let Some(f) = reg.get(kind) {
-                    guard("pointer", || f.on_pointer(&Pointer { kind: PointerKind::Move, pos }, area));
-                }
+            if self.over.map(|o| o.2) != Some(pos) && self.captured.is_none() {
+                Self::send(reg, kind, area, PointerKind::Move, pos);
+                self.dirty = true;
             }
         }
         self.over = now;
     }
 
-    /// A window with no redirection bitmap catches clicks even where it is transparent, so it opts out while the cursor is off the shape.
+    /// A window with no redirection bitmap catches clicks even where it is transparent, so it opts out while the
+    /// cursor is off the island — except while a feature holds the mouse, the keyboard or a file drag.
     fn set_click_through(&mut self, on: bool) {
-        if on == self.click_through || (on && self.captured.is_some()) {
+        if on == self.click_through || (on && (self.captured.is_some() || self.drag.is_some())) {
             return;
         }
         self.click_through = on;
@@ -403,45 +349,106 @@ impl Island {
         }
     }
 
-    /// Hovering or clicking a peek opens that activity's page.
-    fn prefer_peek_page(&mut self, reg: &mut Registry) {
-        if self.visual.mode == IslandMode::Peek {
-            if let Some(kind) = self.visual.content.filter(|k| reg.get(*k).is_some_and(|f| f.has_page())) {
-                self.requested_page = Some(kind);
+    // ───────────────────────────── keyboard focus mode ─────────────────────────────
+
+    /// A feature wants the keyboard (chat input) → drop NOACTIVATE and activate; it stops wanting → give it back.
+    fn sync_focus(&mut self, reg: &mut Registry, now: Instant) {
+        let want = reg.focus_wanted();
+        if want == self.focus {
+            return;
+        }
+        match want {
+            Some(kind) => {
+                if self.focus.is_none() {
+                    let fg = unsafe { GetForegroundWindow() };
+                    self.previous_foreground = if fg != self.hwnd { fg } else { HWND::default() };
+                }
+                self.focus = Some(kind);
+                if self.stage.visual().mode != IslandMode::Expanded || self.stage.visual().content != Some(kind) {
+                    self.stage.expand_to(kind, now);
+                }
+                self.set_activatable(true);
+                self.set_click_through(false);
+                if !unsafe { SetForegroundWindow(self.hwnd) }.as_bool() {
+                    // the foreground lock refused: no keyboard is coming, so don't pretend to hold it
+                    log::warn("focus mode: SetForegroundWindow refused");
+                    self.blur(reg, false);
+                }
             }
+            None => self.leave_focus(true),
         }
     }
 
-    fn shape_left(&self) -> f64 {
-        WINDOW_W / 2.0 - self.w.value / 2.0
-    }
-
-    /// The feature area under a window point, with the point in that area's local coordinates.
-    fn area_at(&self, x: f64, y: f64) -> Option<(Kind, Area, Point)> {
-        let kind = self.visual.content?;
-        let left = self.shape_left();
-        match self.visual.mode {
-            IslandMode::Compact => Some((kind, Area::Compact, Point { x: x - left, y })),
-            IslandMode::Peek => Some((kind, Area::Peek, Point { x: x - left, y })),
-            IslandMode::Expanded if y >= CONTENT_TOP => Some((kind, Area::Page, Point { x: x - left - PAGE_PADDING, y: y - CONTENT_TOP })),
-            _ => None,
+    fn leave_focus(&mut self, restore: bool) {
+        if self.focus.take().is_none() {
+            return;
+        }
+        self.set_activatable(false);
+        let prev = std::mem::take(&mut self.previous_foreground);
+        if restore && !prev.is_invalid() && unsafe { GetForegroundWindow() } == self.hwnd {
+            unsafe { _ = SetForegroundWindow(prev) };
         }
     }
 
-    fn local(&self, area: Area, x: f64, y: f64) -> Point {
-        let left = self.shape_left();
-        match area {
-            Area::Page => Point { x: x - left - PAGE_PADDING, y: y - CONTENT_TOP },
-            _ => Point { x: x - left, y },
+    fn set_activatable(&self, on: bool) {
+        unsafe {
+            let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+            let bit = WS_EX_NOACTIVATE.0 as isize;
+            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, if on { ex & !bit } else { ex | bit });
         }
     }
+
+    /// The window lost the keyboard by itself: the feature stops wanting it.
+    fn blur(&mut self, reg: &mut Registry, restore: bool) {
+        if let Some(f) = self.focus.and_then(|k| reg.get(k)) {
+            guard("blur", || f.on_blur());
+        }
+        self.leave_focus(restore);
+    }
+
+    fn on_key(&mut self, key: Key, reg: &mut Registry) -> bool {
+        let Some(f) = self.focus.and_then(|k| reg.get(k)) else { return false };
+        let handled = guard("key", || f.on_key(&key)).unwrap_or(false);
+        self.dirty = true;
+        if !handled && matches!(key, Key::Down { vk, .. } if vk == VK_ESCAPE.0) {
+            self.blur(reg, true);
+            self.stage.collapse();
+            return true;
+        }
+        handled
+    }
+
+    // ───────────────────────────── file drag ─────────────────────────────
+
+    /// A file drag entered: the first feature that takes it gets its page opened and kept open.
+    pub fn drag_enter(&mut self, reg: &mut Registry) -> bool {
+        if self.drag.is_some() {
+            return true;
+        }
+        let Some(kind) = reg.drag_enter() else { return false };
+        self.drag = Some(kind);
+        self.set_click_through(false);
+        self.stage.expand_to(kind, Instant::now());
+        true
+    }
+
+    /// The drag left (`files` empty) or dropped: the feature that took it gets the files. True if taken.
+    pub fn drag_end(&mut self, reg: &mut Registry, files: &[PathBuf]) -> bool {
+        let Some(f) = self.drag.take().and_then(|k| reg.get(k)) else { return false };
+        guard("drag", || f.on_drag(false));
+        self.dirty = true;
+        !files.is_empty() && guard("drop", || f.on_drop(files)).unwrap_or(false)
+    }
+
+    // ───────────────────────────── mouse ─────────────────────────────
 
     fn send(reg: &mut Registry, kind: Kind, area: Area, kind_of: PointerKind, pos: Point) -> bool {
         reg.get(kind).and_then(|f| guard("pointer", || f.on_pointer(&Pointer { kind: kind_of, pos }, area))).unwrap_or(false)
     }
 
     fn on_down(&mut self, x: f64, y: f64, reg: &mut Registry) {
-        if let Some((kind, area, pos)) = self.area_at(x, y) {
+        if let Some((kind, area, pos)) = self.stage.area_at(x, y) {
+            self.dirty = true;
             if Self::send(reg, kind, area, PointerKind::Down, pos) {
                 self.captured = Some((kind, area));
                 unsafe { SetCapture(self.hwnd) };
@@ -449,55 +456,90 @@ impl Island {
         }
     }
 
-    fn on_up(&mut self, x: f64, y: f64, reg: &mut Registry) {
+    fn on_up(&mut self, x: f64, y: f64, reg: &mut Registry, ctx: &FeatureCtx) {
+        let now = Instant::now();
+        self.dirty = true;
         if let Some((kind, area)) = self.captured.take() {
-            Self::send(reg, kind, area, PointerKind::Up, self.local(area, x, y));
+            Self::send(reg, kind, area, PointerKind::Up, self.stage.local(area, x, y));
             unsafe { _ = ReleaseCapture() };
             return;
         }
-        if self.visual.mode == IslandMode::Expanded {
-            if let Some((kind, _)) = self.tabs.iter().find(|(_, r)| r.contains(x, y)) {
-                self.requested_page = Some(*kind);
-                return;
-            }
+        if let Some(kind) = self.stage.bubble_at(x, y) {
+            self.stage.expand_to(kind, now);
+            return;
         }
-        let handled = self.area_at(x, y).is_some_and(|(kind, area, pos)| Self::send(reg, kind, area, PointerKind::Up, pos));
-        if !handled && self.visual.mode != IslandMode::Expanded {
-            self.prefer_peek_page(reg);
-            self.hover.enter();
-            self.input.hovering = true;
+        if let Some(kind) = self.stage.tab_at(x, y) {
+            self.stage.select(kind);
+            return;
+        }
+        let handled = self.stage.area_at(x, y).is_some_and(|(kind, area, pos)| Self::send(reg, kind, area, PointerKind::Up, pos));
+        if !handled && self.stage.shape_contains(x, y) {
+            self.stage.press(reg, ctx, now);
+        }
+    }
+
+    fn on_move(&mut self, x: f64, y: f64, reg: &mut Registry) {
+        if let Some((kind, area)) = self.captured {
+            Self::send(reg, kind, area, PointerKind::Move, self.stage.local(area, x, y));
+            self.dirty = true;
         }
     }
 
     fn on_wheel(&mut self, delta: f64, reg: &mut Registry) {
         let Some((x, y)) = self.cursor_dip() else { return };
-        if let Some((kind, area, pos)) = self.area_at(x, y) {
+        if let Some((kind, area, pos)) = self.stage.area_at(x, y) {
             Self::send(reg, kind, area, PointerKind::Wheel(delta), pos);
+            self.dirty = true;
         }
-    }
-
-    fn on_key(&mut self, key: Key, reg: &mut Registry) -> bool {
-        let Some(f) = self.visual.content.and_then(|k| reg.get(k)).filter(|f| f.wants_focus()) else { return false };
-        guard("key", || f.on_key(&key)).unwrap_or(false)
     }
 
     /// The window messages the island handles; None = default processing.
     pub fn handle(&mut self, msg: u32, w: WPARAM, l: LPARAM, reg: &mut Registry, ctx: &FeatureCtx) -> Option<LRESULT> {
-        let xy = || ((l.0 & 0xFFFF) as i16 as f64 / self.scale, (l.0 >> 16 & 0xFFFF) as i16 as f64 / self.scale);
+        let s = self.monitor.scale;
+        let xy = || ((l.0 & 0xFFFF) as i16 as f64 / s, (l.0 >> 16 & 0xFFFF) as i16 as f64 / s);
         match msg {
             WM_TIMER => match w.0 {
-                FRAME_TIMER => self.on_frame(reg, ctx),
+                FRAME_TIMER => self.on_frame(reg),
                 CURSOR_TIMER => self.on_cursor(reg, ctx),
-                SLOW_TIMER => self.input.hidden_by_fullscreen = self.hide_in_fullscreen && foreground::is_fullscreen(self.hwnd, self.monitor),
+                FULLSCREEN_POLL => self.evaluate_fullscreen(),
+                LOCATION_DEBOUNCE => {
+                    unsafe { _ = KillTimer(Some(self.hwnd), LOCATION_DEBOUNCE) };
+                    self.evaluate_fullscreen();
+                }
                 _ => return None,
             },
+            WM_FOREGROUND => {
+                if let Some(watcher) = &mut self.watcher {
+                    watcher.follow(HWND(w.0 as *mut _));
+                }
+                foreground::reassert_topmost(self.hwnd);
+                self.evaluate_fullscreen();
+            }
+            WM_FOREGROUND_MOVED => unsafe {
+                SetTimer(Some(self.hwnd), LOCATION_DEBOUNCE, 150, None);
+            },
+            WM_DPICHANGED | WM_DISPLAYCHANGE => {
+                self.move_to_monitor();
+                self.evaluate_fullscreen();
+            }
+            WM_MOUSEACTIVATE => return Some(LRESULT(if self.focus.is_some() { MA_ACTIVATE } else { MA_NOACTIVATE } as isize)),
+            WM_ACTIVATE => {
+                if (w.0 & 0xFFFF) as u32 == WA_INACTIVE {
+                    self.blur(reg, false); // the user clicked another window
+                }
+                return None;
+            }
             WM_LBUTTONDOWN => {
                 let (x, y) = xy();
                 self.on_down(x, y, reg);
             }
             WM_LBUTTONUP => {
                 let (x, y) = xy();
-                self.on_up(x, y, reg);
+                self.on_up(x, y, reg, ctx);
+            }
+            WM_MOUSEMOVE => {
+                let (x, y) = xy();
+                self.on_move(x, y, reg);
             }
             WM_MOUSEWHEEL => self.on_wheel((w.0 >> 16 & 0xFFFF) as i16 as f64, reg),
             WM_CAPTURECHANGED => {
@@ -520,7 +562,8 @@ impl Island {
                     let units = self.high_surrogate.take().map_or(vec![unit], |hi| vec![hi, unit]);
                     char::decode_utf16(units).next().and_then(|c| c.ok())
                 };
-                if let Some(c) = c {
+                // control characters (Enter, Backspace, Tab, Esc, Ctrl+letters) already came as Key::Down
+                if let Some(c) = c.filter(|c| !c.is_control()) {
                     self.on_key(Key::Char(c), reg);
                 }
             }
@@ -528,4 +571,12 @@ impl Island {
         }
         Some(LRESULT(0))
     }
+}
+
+/// Window rectangle in physical pixels: top edge at the monitor top (the shape floats `TOP_GAP` lower), centered,
+/// `WINDOW_W × WINDOW_H` DIP at the monitor's scale.
+fn placement(m: &MonitorInfo) -> (i32, i32, i32, i32) {
+    let (w, h) = ((WINDOW_W * m.scale).round() as i32, (WINDOW_H * m.scale).round() as i32);
+    let b = m.bounds;
+    (b.left + (b.right - b.left - w) / 2, b.top, w, h)
 }

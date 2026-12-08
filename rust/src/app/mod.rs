@@ -85,6 +85,20 @@ impl App {
         taken
     }
 
+    /// A file drag entered the island window (OLE): true if a feature takes it.
+    pub fn drag_enter(&mut self) -> bool {
+        let taken = self.island.drag_enter(&mut self.features);
+        self.after_event();
+        taken
+    }
+
+    /// The file drag left (`files` empty) or dropped on the island: true if the feature took the files.
+    pub fn drag_end(&mut self, files: &[PathBuf]) -> bool {
+        let taken = self.island.drag_end(&mut self.features, files);
+        self.after_event();
+        taken
+    }
+
     fn drain_jobs(&mut self) {
         while let Ok(job) = self.jobs.try_recv() {
             features::guard("job", || job(self));
@@ -162,7 +176,10 @@ pub fn run(args: AppArgs) -> i32 {
         return 0;
     };
 
-    let settings = store.load();
+    let mut settings = store.load();
+    if let Some(scene) = &args.demo {
+        crate::demo::prepare_settings(scene, &mut settings);
+    }
     let (poster, jobs) = Poster::channel();
     let demo = args.demo.clone();
     let open_settings = args.open_settings;
@@ -188,7 +205,7 @@ pub fn run(args: AppArgs) -> i32 {
         let s = app.ctx.settings();
         app.island.apply_settings(&s);
         match &demo {
-            Some(scene) => app.features.demo(&app.ctx, scene),
+            Some(scene) => crate::demo::feed(&mut app.features, &app.ctx, scene),
             None => {
                 app.features.sync(&app.ctx);
                 shell::firstrun::run(app);

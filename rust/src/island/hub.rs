@@ -2,7 +2,7 @@
 
 use super::peek::{PeekQueue, PeekRequest};
 use super::Kind;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 #[derive(Default)]
@@ -14,6 +14,10 @@ pub struct ActivityHub {
     requested_page: Option<Kind>,
     pulse: bool,
     redraw: bool,
+    pinned: HashSet<Kind>,
+    collapse: bool,
+    intro: bool,
+    privacy: (bool, bool),
 }
 
 impl ActivityHub {
@@ -93,7 +97,12 @@ impl ActivityHub {
         self.changes
     }
 
-    /// Opens this kind's page (expanded), e.g. the chat hotkey.
+    /// Bumped whenever the current peek is replaced (same key with a new payload too).
+    pub fn peek_serial(&self) -> u64 {
+        self.peeks.serial
+    }
+
+    /// Opens this kind's page (expanded), e.g. the chat hotkey, a bubble click. C# `IslandWindow.ExpandTo`.
     pub fn request_page(&mut self, kind: Kind) {
         self.requested_page = Some(kind);
         self.changes += 1;
@@ -103,7 +112,53 @@ impl ActivityHub {
         self.requested_page.take()
     }
 
-    /// The timer's «done» pulse of the shape.
+    /// `kind` keeps the expanded island open (chat typing, a shelf drag, demos) until it unpins; pins of different
+    /// kinds don't undo each other. C# `SetPinned`.
+    pub fn set_pinned(&mut self, kind: Kind, pinned: bool) {
+        let changed = if pinned { self.pinned.insert(kind) } else { self.pinned.remove(&kind) };
+        if changed {
+            self.changes += 1;
+        }
+    }
+
+    /// Any kind pins the island.
+    pub fn pinned(&self) -> bool {
+        !self.pinned.is_empty()
+    }
+
+    /// Closes the expanded island now; the cursor has to leave before hovering opens it again. C# `Collapse`.
+    pub fn collapse(&mut self) {
+        self.collapse = true;
+        self.changes += 1;
+    }
+
+    pub fn take_collapse(&mut self) -> bool {
+        std::mem::take(&mut self.collapse)
+    }
+
+    /// First-run entrance: the island grows from a point with a bounce. C# `PlayIntro`.
+    pub fn intro(&mut self) {
+        self.intro = true;
+        self.changes += 1;
+    }
+
+    pub fn take_intro(&mut self) -> bool {
+        std::mem::take(&mut self.intro)
+    }
+
+    /// The orange mic and green camera dots at the right of the shape; the island widens around them. C# `SetPrivacyDots`.
+    pub fn set_privacy(&mut self, mic: bool, cam: bool) {
+        if self.privacy != (mic, cam) {
+            self.privacy = (mic, cam);
+            self.changes += 1;
+        }
+    }
+
+    pub fn privacy(&self) -> (bool, bool) {
+        self.privacy
+    }
+
+    /// The timer's «done» alert: the whole figure swells 1→1.04 three times and glows orange. C# `Alert`.
     pub fn pulse(&mut self) {
         self.pulse = true;
     }
@@ -185,5 +240,16 @@ mod tests {
         hub.dismiss_peek("media");
         assert!(hub.current_peek().is_none());
         assert_eq!(hub.changes(), 3);
+    }
+
+    #[test]
+    fn pins_of_different_kinds_do_not_undo_each_other() {
+        let mut hub = ActivityHub::default();
+        hub.set_pinned(Kind::Chat, true);
+        hub.set_pinned(Kind::Shelf, true);
+        hub.set_pinned(Kind::Shelf, false);
+        assert!(hub.pinned(), "the chat still holds it");
+        hub.set_pinned(Kind::Chat, false);
+        assert!(!hub.pinned());
     }
 }

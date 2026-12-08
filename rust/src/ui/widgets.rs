@@ -51,3 +51,73 @@ pub fn peek_texts(d: &Draw, x: f64, right: f64, cy: f64, title: &str, subtitle: 
     d.text(title, Font::PeekTitle, Rect { x, y: cy - 21.0, w, h: 22.0 }, WHITE);
     d.text(subtitle, Font::PeekSub, Rect { x, y: cy + 1.0, w, h: 20.0 }, sub);
 }
+
+/// A vertical scroll position for a list or text taller than its view. Keep one in the feature; feed it the wheel,
+/// draw the content with `d.clip(view, |d| d.offset(0.0, -scroll.offset, |d| …))`, then `scroll.bar(d, view)`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Scroll {
+    pub offset: f64,
+    /// Height of everything inside (`Draw::measure_wrap`, rows × row height).
+    pub content: f64,
+    /// Height of the visible part.
+    pub view: f64,
+}
+
+impl Scroll {
+    /// DIP per wheel notch (120).
+    pub const STEP: f64 = 48.0;
+
+    pub fn max(&self) -> f64 {
+        (self.content - self.view).max(0.0)
+    }
+
+    /// New sizes; the offset stays inside (content shrank → it moves up).
+    pub fn set_sizes(&mut self, content: f64, view: f64) {
+        (self.content, self.view) = (content, view);
+        self.offset = self.offset.clamp(0.0, self.max());
+    }
+
+    /// `PointerKind::Wheel(delta)`; true if the offset moved (redraw).
+    pub fn wheel(&mut self, delta: f64) -> bool {
+        let before = self.offset;
+        self.offset = (self.offset - delta / 120.0 * Self::STEP).clamp(0.0, self.max());
+        self.offset != before
+    }
+
+    /// Shows the bottom (a growing chat answer).
+    pub fn to_end(&mut self) {
+        self.offset = self.max();
+    }
+
+    /// A thin bar at the right edge of `view` while the content overflows.
+    pub fn bar(&self, d: &Draw, view: Rect) {
+        if self.max() <= 0.0 || self.content <= 0.0 {
+            return;
+        }
+        let h = (view.h * view.h / self.content).max(16.0).min(view.h);
+        let y = view.y + (view.h - h) * self.offset / self.max();
+        d.round(Rect { x: view.right() - 3.0, y, w: 3.0, h }, 1.5, TERTIARY);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Scroll;
+
+    #[test]
+    fn scroll_moves_by_wheel_notches_and_stays_inside_the_content() {
+        let mut s = Scroll::default();
+        s.set_sizes(300.0, 100.0);
+        assert!(s.wheel(-120.0), "wheel towards the user scrolls down");
+        assert_eq!(s.offset, Scroll::STEP);
+        s.wheel(-1200.0);
+        assert_eq!(s.offset, 200.0, "never past the end");
+        assert!(!s.wheel(-120.0));
+        s.set_sizes(150.0, 100.0);
+        assert_eq!(s.offset, 50.0, "content shrank: the offset follows");
+        s.wheel(1200.0);
+        assert_eq!(s.offset, 0.0);
+        s.set_sizes(80.0, 100.0);
+        assert!(!s.wheel(-120.0), "fits: nothing to scroll");
+    }
+}

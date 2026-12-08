@@ -100,7 +100,17 @@ pub trait Feature: Any {
     fn on_key(&mut self, _ev: &Key) -> bool {
         false
     }
+    /// True = the window takes the keyboard (drops `WS_EX_NOACTIVATE`, activates, keeps the island open on this page)
+    /// and sends `on_key` here; false again = the window gives the keyboard back to the previous window.
     fn wants_focus(&self) -> bool {
+        false
+    }
+    /// The window lost the keyboard on its own (another window clicked, or Esc that `on_key` didn't handle; Esc also
+    /// collapses the island): stop wanting focus.
+    fn on_blur(&mut self) {}
+    /// A file drag over the island: `true` on enter — return true to take the files (the island opens this page and
+    /// stays open while dragging, the drop goes to `on_drop`); `false` when the drag leaves or drops.
+    fn on_drag(&mut self, _over: bool) -> bool {
         false
     }
     /// Files dropped on the island (the shelf).
@@ -233,6 +243,11 @@ impl FeatureCtx {
         }
     }
 
+    /// Text measuring outside drawing (`on_pointer`, `on_key`): wrap height, caret, hit index, selection rects.
+    pub fn measure(&self) -> Rc<crate::ui::render::Measure> {
+        self.service(crate::ui::render::Measure::new)
+    }
+
     /// One shared instance per type, created on first use (e.g. the audio endpoint for media and volume).
     pub fn service<T: 'static>(&self, make: impl FnOnce() -> T) -> Rc<T> {
         let id = TypeId::of::<T>();
@@ -343,6 +358,16 @@ impl Registry {
             e.active = true;
             guard("demo", || e.feature.demo(ctx, scenario));
         }
+    }
+
+    /// The first active feature that wants the keyboard.
+    pub fn focus_wanted(&mut self) -> Option<Kind> {
+        self.active().find(|f| guard("wants_focus", || f.wants_focus()).unwrap_or(false)).map(|f| f.kind())
+    }
+
+    /// A file drag entered the island: the first active feature that takes it.
+    pub fn drag_enter(&mut self) -> Option<Kind> {
+        self.active().find_map(|f| guard("drag", || f.on_drag(true)).unwrap_or(false).then(|| f.kind()))
     }
 
     pub fn drop_files(&mut self, paths: &[PathBuf]) -> bool {
