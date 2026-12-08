@@ -107,3 +107,19 @@ pub trait Feature {
 - Ещё нет (таск 02): приём OLE drag&drop, отрисовка пульса и пузырька; правый клик пока выключает остров (до трея, таск 08).
 - Окно настроек (таск 09) после `update_settings` вызывает `app.after_event()` — иначе изменение не применится.
 - `start_server` и ветка `Inbound::ShowSettings` живут в `features/agents.rs` — таск 04 их сохраняет; результат `server::start` (порт занят) отдаётся таску 09 для статуса.
+
+### Таск 02 (окно острова)
+- Новые файлы: `island/dots.rs`, `ui/stage.rs`, `ui/droptarget.rs` (IDropTarget вручную через vtable).
+- `ActivityHub`: `set_pinned(kind, pinned)` / `pinned()` (OR по вишкам), `collapse()`, `intro()`, `set_privacy(mic, cam)` / `privacy()`, `pulse()` (оранжевая тревога таймера), `request_page(kind)` (раскрыть с force), `peek_serial()`.
+- `Feature` (умолчания): `on_blur()` — окно потеряло клавиатуру (клик мимо или Esc, который `on_key` не взял; Esc ещё сворачивает остров); `on_drag(over: bool) -> bool` — true при входе = берёт файлы (окно раскрывает её страницу и держит, потом `on_drop`); `wants_focus` → окно снимает NOACTIVATE, активируется, потом возвращает фокус прежнему окну.
+- Клавиши: управляющие символы (< 0x20) приходят только как `Key::Down{vk…}`, не как `Key::Char`. WM_CLOSE окна острова игнорируется.
+- `Registry::focus_wanted() -> Option<Kind>`, `drag_enter() -> Option<Kind>`; `App::drag_enter() -> bool`, `App::drag_end(&[PathBuf]) -> bool`.
+- `Draw`: `text_wrap(s, Font, Rect, Rgba)` (многоточие при обрезке), `measure_wrap(s, Font, w) -> f64`, `caret_at(s, Font, w, char_idx) -> (x, y, h)`, `index_at(s, Font, w, x, y) -> usize`, `range_rects(...)`, `offset(dx, dy, |d|)`, `clip_round(r, radius, opacity, |d|)`, `glow(r, radius, spread, c)`, `set_base/base`, `Font::Compact`; `render::scale_about(k, cx, cy)`.
+- `FeatureCtx::measure() -> Rc<ui::render::Measure>` — измерение вне отрисовки: `text_width, measure_wrap, caret_at, index_at, range_rects(s, font, w, from, to) -> Vec<Rect>` (для чата в on_pointer/on_key).
+- `widgets::Scroll{offset, content, view}`: `set_sizes(content, view)`, `wheel(delta) -> bool`, `to_end()`, `max()`, `bar(d, view)`, `STEP = 48`.
+- `ui::stage::{reduced_motion() -> bool, PAGE_PADDING = 20, TAB_STRIP_H = 30, chrome(pages) -> f64, page_top(pages) -> f64}`; ширина страницы 520 DIP.
+- `platform::monitors::{MonitorInfo{device_name, friendly_name, bounds, scale, primary}, all(), pick(&[..], Option<&str>), resolve(Option<&str>)}` — список для окна настроек. `platform::foreground::{is_fullscreen, is_under_island, covers_monitor, reaches_under_island, reassert_topmost, Watcher}`.
+- `island::shape::{build(size, cx) -> Option<Capsule>, Capsule::contains}`; `island::dots::{reserve, widen, content, dots}`; `Spring::feel() -> (response, ζ)`; настройка пружин меняется только при смене режима или `intro()`.
+- `demo::feed(reg, ctx, scene)` — вишка добавляет свои сцены в своём `demo()`; `--shot`: 2×, фон #5B6B8C, 640 DIP — кадр как у C# DemoTourTests.
+- Окно: `WS_EX_LAYERED` + `WS_EX_TRANSPARENT` в режиме сквозных кликов — клики в прозрачной части проходят в окно под островом (проверено в песочнице). Кадры анимации — таймер 15 мс (синхронизацию с композитором делает таск 11); в покое кадров нет.
+- Правый клик по острову закрывает его — до трея (таск 08 заменяет).
