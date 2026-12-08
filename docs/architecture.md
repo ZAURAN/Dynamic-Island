@@ -1,42 +1,54 @@
 # Архитектура
 
-Почему так — `docs/adr/`. Слова — `CONTEXT.md`. Здесь: как устроено сейчас.
+Почему так — `docs/adr/` (переход на Rust — ADR 0016). Слова — `CONTEXT.md`. Здесь: как устроено сейчас.
 
-## Слои (`src/DynamicIsland/`)
+Остров — один `DynamicIsland.exe`, крейт `rust/` (Rust stable, `windows` 0.62, `serde`, `serde_json`, `sha1_smol`; иконка и манифест вшиты `build.rs`). C#-версия в `src/` и `tests/` — образец поведения, в сборку не входит.
 
-- `Core/` — чистая логика без WPF/WinRT (даже `Color` нельзя: цвет — `(byte r,g,b)`). Время подаётся снаружи (`Func<DateTimeOffset>`), потому тестируется без окна. Не потокобезопасна.
-- `Platform/` — Win32, WinRT, процессы, реестр, сеть: `HookServer`, `CodexRolloutWatcher`, `ChatRunner`, `MediaService`, `AudioService`, `AutostartService`, `AppPaths`, `Log`.
-- `UI/` — `IslandWindow` (единственное окно), `IIslandFeature`, `Composition/` (`FeatureManager`, `FeatureContext`), `Controls/`, `Settings/`, `Theme.xaml`.
-- `Features/<Имя>/` — клей одной вишки: `<Имя>Module` (фабрика) + `<Имя>Feature` (виды и модель вида).
-- `Demo/` — сценарии `--demo`, кормят виды выдуманными данными.
-- Зависимости только вниз: `Features` → `UI`/`Platform`/`Core`; `Core` ни на что не ссылается.
+## Модули (`rust/src/`)
+
+- `main.rs` — разбор `AppArgs`, ранние выходы: `--media-dump`, `--shot`; остальное — `app::run`.
+- `app/` — старт и состояние UI-потока `App`; `args`, `paths` (`AppPaths`), `settings` (`AppSettings`, `SettingsStore`), `log` (`island.log`, ротация 1 МБ × 3), `instance` (мьютекс, второй запуск), `ui_thread` (`Poster`: задания из других потоков → `PostMessageW`).
+- `island/` — чистая логика без окна: `presenter::compute` решает, что показывает остров; `layout` — все размеры; `hub` (`ActivityHub`: присутствие, всплытия, страницы, закрепления); `peek` (очередь всплытий); `motion` (пружины); `shape`, `dots`.
+- `ui/` — окно острова (`window`: прозрачное topmost, сквозные клики, фокус только для чата), `render` (D3D11 + DirectComposition + Direct2D + DirectWrite), `stage` (раскладка и анимации кадра), `widgets`, `droptarget` (OLE drag&drop), `shot` (`--shot`).
+- `features/` — 11 вишек за трейтом `Feature` (`mod.rs`: трейт, `FeatureCtx`, `Registry`, `guard`): media, agents, chat, timer, shelf, volume, battery, keyboard, privacy, downloads, onboarding.
+- `agents/` — `server` (HTTP 127.0.0.1, `POST /di-hook/{claude|codex}/<token>`), `mapper`, `hub`, `hooks`/`codex` (запись хуков байт-в-байт как C#), `connections`.
+- `media/`, `chat/`, `platform/` — сервисы ОС: сессии SMTC и звук, процессы CLI и разбор потока, реестр, питание, горячая клавиша, значки, буфер обмена.
+- `shell/` — трей, автозапуск (`Run\DynamicIsland`), перезапуск, первый запуск; `settings_ui/` — окно настроек (своя отрисовка, светлая/тёмная тема).
+- `demo.rs` — сцены `--demo` / `--shot`, тур, shell-сцены.
 
 ## Поток данных
 
-1. `App.xaml.cs` разбирает `AppArgs`, строит `AppPaths`, `SettingsStore`, `ActivityHub`, `FeatureContext`, затем `FeatureManager` и `IslandWindow`.
-2. `FeatureManager` находит `IFeatureModule` в сборке рефлексией, сортирует по `Order`, зовёт `HandleCommandLine`, потом `Create`; `StartEnabled` запускает те, что включены в `AppSettings.Features`. Смена настроек (`SettingsStore.Changed`) включает/выключает фичи на лету.
-3. Фича публикует присутствие `ActivityHub.SetPresence(kind, priority)` и всплытия `RequestPeek(...)`. Приоритеты — константы `Priorities` (`Core/Island`).
-4. `IslandPresenter.Compute(PresenterInput)` — единственное место, решающее, что показывает остров (режим, содержимое, размер). `IslandWindow` только применяет результат пружинами (`Spring`, `SpringDriver`).
-5. Агенты: Claude Code шлёт хуки `curl` → `HookServer` (127.0.0.1) → `HookPayloadMapper` → `AgentHub.Apply`. Codex: активность из `~/.codex/sessions/**/rollout-*.jsonl` (`CodexRolloutWatcher` → `CodexRolloutParser` → `CodexSessionJoin`), разрешения — через хук. `PermissionRequest` держит ответ открытым до клика или таймаута (потом «терминал»).
-6. Чат: `ChatRunner` запускает `claude`/`codex` как процесс, вопрос идёт через stdin, ответ разбирают `ClaudeStreamParser`/`CodexStreamParser` в `ChatEvent`.
+1. `main` → `app::run`: пути, лог, настройки; `--disconnect-all` — только `handle_command_line` вишек и выход 0; второй экземпляр — запрос «открыть настройки» первому и выход.
+2. `Registry::new` создаёт все вишки, `sync` запускает включённые в `AppSettings.features`; окно острова; сервер хуков; трей, первый запуск, автозапуск.
+3. Один UI-поток с циклом сообщений. Сервисы (сервер хуков, наблюдатели, процессы чата, звук) живут в своих потоках и передают данные в UI-поток через `Poster::post` (канал + `PostMessageW`).
+4. Вишка публикует присутствие `hub.set_presence(kind, priority)` и всплытия `hub.request_peek(...)`; приоритеты — `island::priority`.
+5. После каждого события `App::after_event`: применить изменённые настройки, затем `Island::sync` → `presenter::compute` → пружины → кадр. Кадры идут только пока что-то движется (поток `DwmFlush` → `WM_APP+10`), в покое их нет.
 
 ## Границы и контракты
 
-- Добавить вишку = новый `Features/<Имя>/<Имя>Module.cs` (`IFeatureModule`) + значение в `ActivityKind` + флаг в `FeatureToggles`. Общий файл композиции править не нужно.
-- Общие синглтоны между фичами — `ctx.Services.Get(() => new X())` (`ServiceRegistry`), не статика.
-- Сервис, который должен работать независимо от переключателя (`HookServer`), создаётся в `Create` модуля, не в `Start`.
-- Флаги командной строки, влияющие на фичи (`--connect-*`, `--disconnect-all`), обрабатывает `IFeatureModule.HandleCommandLine`, а не `App`.
-- `IIslandFeature.CompactContentWidth`/`ExpandedPageHeight` меняются → `ctx.Island?.RequestLayout()`.
-- Размеры и радиусы острова — только `IslandLayout`; хоть одно число вне него — дрейф.
-- Настройки: `Core/Settings/AppSettings.cs` (JSON camelCase), `SettingsStore` пишет атомарно; битый файл переименовывается в `*.broken-<ts>`.
+- Добавить вишку = файл `features/<имя>.rs` + строка в `Registry::new` + значение `Kind` + флаг в `FeatureToggles`. Окно не меняется.
+- Размеры и радиусы острова — только `island::layout`.
+- Совместимость с C# байт-в-байт: `settings.json` (неизвестные поля сохраняются), порт 47823 и токен в пути, команды хуков Claude (`; exit 0`) и Codex (`cmd.exe /d /c "… & exit /b 0"`), копии `.bak`, значение Run, мьютекс `Local\DynamicIsland.Singleton`, папка установки и ярлык.
+- Флаги вишек (`--connect-*`, `--disconnect-all`) обрабатывает `Feature::handle_command_line`.
 
 ## Соглашения
 
-- Любая мутация хабов, моделей вида и UI — на WPF Dispatcher; сервисы маршалят через `Dispatcher.InvokeAsync`. `CodexRolloutWatcher.onEvent` приходит с рабочего потока.
-- Сбой сервиса не роняет остров: `catch` → `Log.Error(ex, "контекст")` → фича деградирует. Глобальные обработчики логируют и живут дальше.
-- Текст интерфейса и сообщений пользователю — русский; идентификаторы и логи — английский.
-- Пространства имён не называй как тип WPF/BCL (см. ADR 0015): `Core.Countdown`, `Features.TimerHud`, `Features.KeyboardHud` при папках `Timer`/`Keyboard`.
-- Новый пакет NuGet — только `NAudio` разрешён; остальное согласовать.
-- Рендер `SoftwareOnly` ради памяти < 150 МБ (ADR 0003); не менять без замера.
-- Правка UI закрывается снимком демо-сцены (`tools/shot.ps1`) и просмотром PNG.
-- Тесты: xUnit, последовательно (`Extras/SequentialTests.cs`); чистое — фикстурами JSON/временными файлами, окна — снимком `RenderTargetBitmap`.
+- Паника вишки ловится `features::guard` (профиль release — `panic = "unwind"`), пишется в лог, остров живёт; паника потока — в лог через хук паники.
+- Текст интерфейса — русский, дословно как в C#; идентификаторы и логи — английский.
+- Тесты — `#[cfg(test)]` в том же файле, на чистых функциях и моделях; временные файлы в `%TEMP%` (путь латиницей).
+- Правка UI закрывается снимком `--shot` (или `tools\shot.ps1 -OffScreen`) и просмотром PNG.
+- Установка — `install.ps1` (cargo build --release в свою папку латиницей, `+crt-static`), удаление — `uninstall.ps1`, релиз — `tools\release.ps1 -Version X`.
+
+## Нагрузка (замер 2026-12-08)
+
+Release-exe (`opt-level = "s"`, LTO), песочница `--data-dir`, 16 ядер, 30 с после 6 с прогрева; CPU — доля одного ядра.
+
+| Состояние | Рабочий набор | Личная память | CPU |
+|---|---|---|---|
+| `--demo idle` (покой) | 49 МБ | 56 МБ | 0,00 % |
+| `--demo media` (эквалайзер) | 50 МБ | 57 МБ | 0,05 % |
+| `--demo agents-compact` | 51 МБ | 58 МБ | 0,00 % |
+| настоящий запуск в песочнице, покой (все вишки, сервер хуков) | 66 МБ | 67 МБ | 0,00–0,08 % |
+| то же, работает сессия Claude (хуки через сервер) | 67 МБ | 67 МБ | 0,10 % |
+
+Цель < 150 МБ выполнена с запасом; у C#-версии было ~190 МБ и до 51 % ядра при работе агента.

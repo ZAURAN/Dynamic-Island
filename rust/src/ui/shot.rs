@@ -1,7 +1,8 @@
 //! `--shot <file.png> <scene>`: the island of a demo scene rendered off screen (software rasterizer) into a PNG, the
 //! way the C# `DemoTourTests` render theirs: 2× scale, backdrop #5B6B8C, the middle 640 DIP of the window.
 //! `<scene>@<k>` renders at island size `k` (`islandScale`); `<scene>~<ms>,<ms>,…` settles the scene, opens the
-//! panel the way a hover does and renders those moments of the transition, stacked top to bottom.
+//! panel the way a hover does and renders those moments of the transition, stacked top to bottom. `tour` and
+//! `shape-tour` render every step, settled, stacked the same way.
 
 use super::render::{error, render_to_bitmap, Rgba};
 use super::stage::Stage;
@@ -20,8 +21,20 @@ const BACKDROP: Rgba = (0x5B as f32 / 255.0, 0x6B as f32 / 255.0, 0x8C as f32 / 
 const SCALE: f64 = 2.0;
 const SHOWN_W: f64 = 640.0;
 
-/// Renders `scene`; returns the exit code.
+/// Renders `scene`; returns the exit code. A relative `path` is taken from the current folder, missing folders are
+/// created.
 pub fn run(path: &Path, scene: &str) -> i32 {
+    let path = match std::path::absolute(path) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("--shot {}: {e}", path.display());
+            return 1;
+        }
+    };
+    if let Some(dir) = path.parent() {
+        _ = std::fs::create_dir_all(dir);
+    }
+    let path = path.as_path();
     if let Some(code) = crate::settings_ui::shot(path, scene) {
         return code;
     }
@@ -52,7 +65,7 @@ fn shot(path: &Path, spec: &str) -> windows::core::Result<()> {
     let (poster, _jobs) = Poster::channel();
     let ctx = FeatureCtx::new(paths, args, settings.clone(), SettingsStore::new(dir.join("settings.json")), poster);
     let mut reg = Registry::new(&ctx);
-    demo::feed(&mut reg, &ctx, scene);
+    demo::still(&mut reg, &ctx, scene);
 
     // the first layout snaps; then let springs, the content swap and the fades finish
     let mut stage = Stage::new(false);
@@ -61,12 +74,24 @@ fn shot(path: &Path, spec: &str) -> windows::core::Result<()> {
     let mut now = Instant::now();
     stage.sync(&mut reg, &ctx, false, now);
     ctx.set_visual(stage.visual());
-    for _ in 0..600 {
-        now += Duration::from_millis(16);
-        if !stage.step(1.0 / 60.0, now) {
-            break;
+    // at least `min` frames: features and the peek queue run on the same clock (a peek waits 0.8 s after the last one).
+    // A peek with a duration started on the real clock, which this one has long passed: `queue` false keeps it.
+    let settle = |stage: &mut Stage, reg: &mut Registry, now: &mut Instant, min: usize, queue: bool| {
+        for i in 0..600 {
+            *now += Duration::from_millis(16);
+            for f in reg.active() {
+                f.tick(*now);
+            }
+            if queue {
+                ctx.hub().tick(*now);
+            }
+            stage.sync(reg, &ctx, false, *now);
+            if !stage.step(1.0 / 60.0, *now) && i >= min {
+                break;
+            }
         }
-    }
+    };
+    settle(&mut stage, &mut reg, &mut now, 0, true);
 
     // the window at island size k: a unit is k DIP, SCALE px per DIP; the crop is 640 DIP, wider for a large island
     let (ww, wh) = layout::window(k);
@@ -77,6 +102,31 @@ fn shot(path: &Path, spec: &str) -> windows::core::Result<()> {
         let pixels = render_to_bitmap(w, h, SCALE * k, |p| p.frame(BACKDROP, 0.7, |d| stage.paint(d, reg, now)))?;
         Ok(pixels.chunks_exact(w as usize * 4).flat_map(|row| row[x0 * 4..(x0 + cw) * 4].iter().copied()).collect())
     };
+    let stacked = |frames: Vec<Vec<u8>>| std::fs::write(path, stack(&frames, cw, h as usize)).map_err(|e| error(e.to_string()));
+    if matches!(scene, "tour" | "shape-tour") {
+        let steps = if scene == "tour" { demo::tour_steps().len() } else { demo::SHAPE_STEPS };
+        let mut frames = Vec::new();
+        for i in 0..steps {
+            if scene == "tour" {
+                let step = demo::tour_steps()[i];
+                demo::reset(&mut reg, &ctx);
+                stage.set_idle_style(demo::idle_style(step));
+                stage.sync(&mut reg, &ctx, false, now);
+                demo::still(&mut reg, &ctx, step);
+            } else {
+                demo::shape_step(&mut reg, &ctx, i);
+                if i == 5 {
+                    stage.sync(&mut reg, &ctx, false, now);
+                    demo::track_peek(&ctx);
+                }
+            }
+            stage.sync(&mut reg, &ctx, false, now);
+            ctx.set_visual(stage.visual());
+            settle(&mut stage, &mut reg, &mut now, 90, scene == "tour" || i != 2);
+            frames.push(render(&mut stage, &mut reg, now)?);
+        }
+        return stacked(frames);
+    }
     if times.is_empty() {
         let image = render(&mut stage, &mut reg, now)?;
         return std::fs::write(path, png(cw as u32, h, &image)).map_err(|e| error(e.to_string()));
@@ -95,16 +145,21 @@ fn shot(path: &Path, spec: &str) -> windows::core::Result<()> {
         }
         frames.push(render(&mut stage, &mut reg, now)?);
     }
-    // stacked, each cut below the lowest island pixel of any frame, a dark line between
+    stacked(frames)
+}
+
+/// Frames of `cw`×`h` stacked top to bottom into a PNG, each cut below the lowest island pixel of any frame, a dark
+/// line between.
+fn stack(frames: &[Vec<u8>], cw: usize, h: usize) -> Vec<u8> {
     let row = cw * 4;
     let bottom = frames.iter().flat_map(|f| f.chunks_exact(row).enumerate().filter(|(_, r)| r.chunks_exact(4).any(|p| p[0] != r[0] || p[1] != r[1] || p[2] != r[2])).map(|(y, _)| y)).max().unwrap_or(0);
-    let rows = (bottom + 16).min(h as usize);
+    let rows = (bottom + 16).min(h);
     let mut strip = Vec::new();
-    for f in &frames {
+    for f in frames {
         strip.extend_from_slice(&f[..rows * row]);
         strip.extend(std::iter::repeat_n([0x20, 0x20, 0x20, 0xFF], cw * 4).flatten());
     }
-    std::fs::write(path, png(cw as u32, (strip.len() / row) as u32, &strip)).map_err(|e| error(e.to_string()))
+    png(cw as u32, (strip.len() / row) as u32, &strip)
 }
 
 fn crc32(chunks: &[&[u8]]) -> u32 {
@@ -175,6 +230,16 @@ mod tests {
         assert_eq!(parse("media-expanded@1.2"), ("media-expanded", 1.2, vec![]));
         assert_eq!(parse("media@0.85~0,50,100"), ("media", 0.85, vec![0, 50, 100]));
         assert_eq!(parse("media@9"), ("media", 1.4, vec![]));
+    }
+
+    #[test]
+    fn a_shot_into_a_missing_folder_creates_it() {
+        let dir = std::env::temp_dir().join(format!("di-shot-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("new").join("idle.png");
+        assert_eq!(run(&file, "idle"), 0);
+        assert!(std::fs::read(&file).unwrap().starts_with(b"\x89PNG"));
+        _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

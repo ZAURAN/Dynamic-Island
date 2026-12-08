@@ -46,7 +46,7 @@ if ($DataDir) {
 
 # 1. остановить остров
 Get-Process -Name DynamicIsland -ErrorAction SilentlyContinue | Where-Object {
-    try { $_.Path -and $_.Path.StartsWith($Destination, [StringComparison]::OrdinalIgnoreCase) } catch { $false }
+    try { $_.Path -and $_.Path.StartsWith($Destination.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) } catch { $false }
 } | ForEach-Object {
     Write-Host "Останавливаю остров (pid $($_.Id))..."
     try { $_.CloseMainWindow() | Out-Null } catch { }
@@ -72,8 +72,14 @@ if ((Test-Path -LiteralPath $RunKeyPath) -and ($null -ne (Get-ItemProperty -Path
 }
 if (Test-Path -LiteralPath $ShortcutPath) { Remove-Item -LiteralPath $ShortcutPath -Force; Write-Host 'Ярлык убран.' }
 
-# 4. папка программы
-if (Test-Path -LiteralPath $exe -PathType Leaf) { Remove-Item -LiteralPath $Destination -Recurse -Force; Write-Host "Папка программы удалена: $Destination" }
+# 4. папка программы (только что остановленный процесс может ещё держать exe — несколько попыток)
+if (Test-Path -LiteralPath $exe -PathType Leaf) {
+    for ($i = 1; ; $i++) {
+        try { Remove-Item -LiteralPath $Destination -Recurse -Force; break }
+        catch { if ($i -ge 5) { throw }; Start-Sleep -Milliseconds 500 }
+    }
+    Write-Host "Папка программы удалена: $Destination"
+}
 
 # 5. настройки и логи — только с -Purge
 if ($Purge) {
