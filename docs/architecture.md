@@ -14,7 +14,7 @@
 - `agents/` — `server` (HTTP 127.0.0.1, `POST /di-hook/{claude|codex}/<token>`), `mapper`, `hub`, `hooks`/`codex` (запись хуков байт-в-байт как C#), `connections`.
 - `media/`, `chat/`, `platform/` — сервисы ОС: сессии SMTC и звук, процессы CLI и разбор потока, реестр, питание, горячая клавиша, значки, буфер обмена.
 - `shell/` — трей, автозапуск (`Run\DynamicIsland`), перезапуск, первый запуск; `settings_ui/` — окно настроек (своя отрисовка, светлая/тёмная тема).
-- `demo.rs` — сцены `--demo` / `--shot`, тур, shell-сцены.
+- `demo.rs` — сцены `--demo` / `--shot`, тур, shell-сцены. `--shot <png> "<сцена>@<масштаб>~<мс>,<мс>"` — масштаб и серия кадров перехода; `settings` / `settings-dark` рисует `settings_ui::shot`.
 
 ## Поток данных
 
