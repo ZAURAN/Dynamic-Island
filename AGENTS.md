@@ -14,7 +14,7 @@
 | `powershell -ExecutionPolicy Bypass -File tools\shot.ps1 -Scenario tour -Out shots\tour.png -DelayMs 1600 -Count 19 -IntervalMs 2950` | снимки демо-тура на реальном экране, без ввода |
 | `powershell -ExecutionPolicy Bypass -File tools\shot.ps1 -Scenario <имя> -DelayMs 2500` | одна сцена; `-Exe <путь>` — другой exe; имена сцен — `Demo/DemoScenarios.cs` |
 | `DynamicIsland.exe --data-dir <tmp>\data --claude-settings <tmp>\claude\settings.json --port <свободный> --connect-claude` | песочница с настоящим Claude Code; затем `claude -p "<промпт>" --settings <tmp>\claude\settings.json` в отдельной папке — в `<tmp>\data\local\logs\island.log` события SessionStart / PromptSubmitted / Stopped / SessionEnd |
-| `powershell -ExecutionPolicy Bypass -File install.ps1 -Destination <tmp>\app -NoAutostart -NoShortcut -NoLaunch` | проверка установки (exit 0) |
+| `powershell -ExecutionPolicy Bypass -File install.ps1 -Destination <tmp>\app -DataDir <tmp>\data -NoAutostart -NoShortcut -NoLaunch` | проверка установки (exit 0); без `-DataDir` `-NoAutostart` пишет в настоящий `%APPDATA%\DynamicIsland\settings.json` |
 | `powershell -ExecutionPolicy Bypass -File uninstall.ps1 -Destination <tmp>\app -RunKeyPath HKCU:\Software\<тестовый>\Run -ShortcutPath <tmp>\x.lnk -ClaudeSettings <tmp>\claude\settings.json -CodexHome <tmp>\codex -DataDir <tmp>\data` | проверка удаления (exit 0) |
 | `GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' GIT_CONFIG_KEY_1=core.autocrlf GIT_CONFIG_VALUE_1=false git …` | git на диске `E:` — префикс к каждой команде |
 

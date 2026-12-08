@@ -66,7 +66,7 @@
 | 42 | R11i.2 | …второй экземпляр не запускается (мьютекс `Local\DynamicIsland.Singleton`; песочница — хеш папки), а открывает настройки первого и выходит с 0 | тест имени мьютекса; ручная |
 | 43 | R11i.3 | …аргументы как у C#: `--demo [имя]`, `--data-dir`, `--port`, `--claude-settings`, `--codex-home`, `--connect-claude`, `--connect-codex`, `--disconnect-all` (выход 0, окно не открывается), `--settings`, `--autostart`; неизвестные игнорируются | тест разбора (перенос AppArgs) |
 | 44 | R11i.4 | …лог `island.log` (ротация 1 МБ, 3 файла), паника пишется в лог | тест ротации |
-| 45 | R12i | Как пользователь, ставлю одной командой `install.ps1`: собирает Rust (`cargo build --release`), останавливает старый остров (C# или Rust), копирует, ярлык, автозапуск, запуск; параметры прежние | `install.ps1 -Destination <tmp> -NoAutostart -NoShortcut -NoLaunch` → exit 0 и exe на месте |
+| 45 | R12i | Как пользователь, ставлю одной командой `install.ps1`: собирает Rust (`cargo build --release`), останавливает старый остров (C# или Rust), копирует, ярлык, автозапуск, запуск; параметры прежние | `install.ps1 -Destination <tmp>\app -DataDir <tmp>\data -NoAutostart -NoShortcut -NoLaunch` → exit 0 и exe на месте |
 | 46 | R12i.1 | …нет Rust — понятная ошибка со ссылкой на rustup; | ручная |
 | 47 | R12i.2 | …`uninstall.ps1` прежний, работает с Rust-exe (`--disconnect-all` выходит 0) | проверка удаления из AGENTS.md → exit 0 |
 | 48 | R12i.3 | …рецепт релиза записан: `tools/release.ps1 -Version X` собирает `DynamicIsland-win-x64.zip` с одним exe | скрипт есть, zip собирается |
