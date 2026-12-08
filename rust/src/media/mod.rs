@@ -11,7 +11,7 @@ pub fn dump() {
     let (_tx, shared) = session::start(|| {});
     std::thread::sleep(Duration::from_secs(4));
     let s = shared.lock().expect("media lock").clone();
-    let audio = audio::Audio::new();
+    let audio = audio::Audio::new(None);
     println!(
         "sessions={} current={} track={} title_chars={} artist={} playing={} duration={:?} seek={} next={} art={:?} accent={:?} peak={:.3} volume={:?}",
         s.sessions.len(),

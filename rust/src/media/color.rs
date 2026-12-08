@@ -86,25 +86,60 @@ pub fn dominant(bgra: &[u8], w: usize, h: usize) -> (u8, u8, u8) {
     from_hsl(hh, ss, ll.max(0.55))
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn solid(b: u8, g: u8, r: u8) -> Vec<u8> {
-        [b, g, r, 255].repeat(100)
+    /// BGRA buffer `width` wide, filled with `(r, g, b, count)` runs in order (C# `ColorExtractorTests.Image`).
+    fn image(width: usize, fills: &[(u8, u8, u8, usize)]) -> (Vec<u8>, usize, usize) {
+        let total: usize = fills.iter().map(|f| f.3).sum();
+        assert_eq!(total % width, 0);
+        let buf = fills.iter().flat_map(|&(r, g, b, n)| [b, g, r, 255].repeat(n)).collect();
+        (buf, width, total / width)
+    }
+
+    fn near(expected: (u8, u8, u8), actual: (u8, u8, u8)) {
+        let ok = |e: u8, a: u8| (e as i32 - a as i32).abs() <= 1;
+        assert!(ok(expected.0, actual.0) && ok(expected.1, actual.1) && ok(expected.2, actual.2), "{expected:?} vs {actual:?}");
+    }
+
+    fn dom(img: (Vec<u8>, usize, usize)) -> (u8, u8, u8) {
+        dominant(&img.0, img.1, img.2)
     }
 
     #[test]
-    fn dominant_keeps_hue_and_lightens() {
-        let (r, g, b) = dominant(&solid(0, 0, 120), 10, 10);
-        assert!(r > 200 && g < 60 && b < 60, "{r} {g} {b}");
+    fn light_saturated_color_is_kept() {
+        near((100, 180, 255), dom(image(10, &[(100, 180, 255, 100)])));
     }
 
     #[test]
-    fn dominant_gray_is_neutral() {
-        assert_eq!(dominant(&solid(120, 120, 120), 10, 10), NEUTRAL);
+    fn pure_red_is_lightened_to_l_055() {
+        near((255, 26, 26), dom(image(10, &[(255, 0, 0, 100)])));
+    }
+
+    #[test]
+    fn dark_navy_is_lightened_keeping_its_hue() {
+        let c = dom(image(16, &[(0, 0, 128, 256)]));
+        near((26, 26, 255), c);
+        let (max, min) = (c.0.max(c.1).max(c.2) as f64, c.0.min(c.1).min(c.2) as f64);
+        assert!((max + min) / 2.0 / 255.0 >= 0.55 - 0.005);
+    }
+
+    #[test]
+    fn grayscale_image_gives_neutral_white() {
+        let fills: Vec<_> = (0..10u8).map(|i| (i * 25, i * 25, i * 25, 10)).collect();
+        assert_eq!(dom(image(10, &fills)), NEUTRAL);
         assert_eq!(dominant(&[], 0, 0), NEUTRAL);
     }
 
+    #[test]
+    fn saturated_pixels_win_over_a_gray_majority() {
+        near((26, 255, 26), dom(image(10, &[(128, 128, 128, 80), (0, 200, 0, 20)])));
+    }
+
+    #[test]
+    fn dominant_hue_wins_instead_of_a_muddy_blend() {
+        let c = dom(image(10, &[(200, 30, 30, 60), (30, 30, 200, 40)]));
+        assert!(c.0 > 200 && c.2 < 80, "expected red, got {c:?}");
+    }
 }

@@ -57,7 +57,10 @@ pub fn app_name(id: &str) -> String {
         return family.rsplit('.').next().unwrap_or(family).into();
     }
     let file = id.rsplit(['\\', '/']).next().unwrap_or(id);
-    file.strip_suffix(".exe").or_else(|| file.strip_suffix(".EXE")).unwrap_or(file).into()
+    match file.len().checked_sub(4) {
+        Some(cut) if file.is_char_boundary(cut) && file[cut..].eq_ignore_ascii_case(".exe") => file[..cut].into(),
+        _ => file.into(),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -402,20 +405,75 @@ mod tests {
     use super::*;
 
     #[test]
-    fn app_names() {
-        assert_eq!(app_name("Spotify.exe"), "Spotify");
-        assert_eq!(app_name("Publisher.Cool_abc123!App"), "Cool");
-        assert_eq!(app_name(r"C:\x\Player.exe"), "Player");
-        assert_eq!(app_name("  "), "Плеер");
+    fn known_players_get_friendly_names() {
+        for (id, name) in [
+            ("Spotify.exe", "Spotify"),
+            ("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", "Spotify"),
+            ("Chrome", "Chrome"),
+            ("chrome.exe", "Chrome"),
+            ("MSEdge", "Edge"),
+            ("308046B0AF4A39CB", "Firefox"),
+            ("firefox.exe", "Firefox"),
+            ("A025C540.Yandex.Music_vfvw9svesycw6!App", "Яндекс Музыка"),
+            ("AppleInc.AppleMusicWin_nzyj5cx40ttqa!App", "Apple Music"),
+            ("vlc.exe", "VLC"),
+            ("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic", "Медиаплеер"),
+        ] {
+            assert_eq!(app_name(id), name, "{id}");
+        }
     }
 
     #[test]
-    fn position_is_extrapolated_only_while_playing_and_clamped() {
-        let t = Instant::now();
-        let mut s = Snapshot { position: Some(Duration::from_secs(10)), duration: Some(Duration::from_secs(12)), position_at: Some(t), playing: true, ..Default::default() };
-        assert_eq!(s.estimated_position(t + Duration::from_secs(1)), Some(Duration::from_secs(11)));
-        assert_eq!(s.estimated_position(t + Duration::from_secs(9)), Some(Duration::from_secs(12)));
-        s.playing = false;
-        assert_eq!(s.estimated_position(t + Duration::from_secs(1)), Some(Duration::from_secs(10)));
+    fn unknown_apps_fall_back_to_the_exe_or_package_name() {
+        assert_eq!(app_name(r"C:\Apps\Some Tool\MyPlayer.exe"), "MyPlayer");
+        assert_eq!(app_name("someplayer.exe"), "someplayer");
+        assert_eq!(app_name("Contoso.CoolPlayer_abc123xyz!App"), "CoolPlayer");
+        assert_eq!(app_name("Tool.Exe"), "Tool", "the extension is matched case-insensitively");
+    }
+
+    #[test]
+    fn empty_id_gets_a_generic_name() {
+        assert_eq!(app_name(""), "Плеер");
+        assert_eq!(app_name("  "), "Плеер");
+    }
+
+    thread_local! { static T0: Instant = Instant::now() + Duration::from_secs(60); }
+
+    fn at(seconds: f64) -> Instant {
+        T0.with(|t| if seconds >= 0.0 { *t + Duration::from_secs_f64(seconds) } else { *t - Duration::from_secs_f64(-seconds) })
+    }
+
+    fn snap(playing: bool, position: Option<u64>, duration: Option<u64>) -> Snapshot {
+        Snapshot { playing, position: position.map(Duration::from_secs), duration: duration.map(Duration::from_secs), position_at: Some(at(0.0)), ..Default::default() }
+    }
+
+    #[test]
+    fn playing_extrapolates_from_the_last_update() {
+        assert_eq!(snap(true, Some(10), Some(100)).estimated_position(at(5.0)), Some(Duration::from_secs(15)));
+    }
+
+    #[test]
+    fn playing_clamps_to_the_duration() {
+        assert_eq!(snap(true, Some(98), Some(100)).estimated_position(at(5.0)), Some(Duration::from_secs(100)));
+    }
+
+    #[test]
+    fn paused_does_not_move() {
+        assert_eq!(snap(false, Some(10), Some(100)).estimated_position(at(30.0)), Some(Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn clock_before_the_update_does_not_go_back() {
+        assert_eq!(snap(true, Some(10), Some(100)).estimated_position(at(-3.0)), Some(Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn unknown_duration_extrapolates_without_clamp() {
+        assert_eq!(snap(true, Some(10), None).estimated_position(at(60.0)), Some(Duration::from_secs(70)));
+    }
+
+    #[test]
+    fn no_position_stays_unknown() {
+        assert_eq!(snap(true, None, Some(100)).estimated_position(at(5.0)), None);
     }
 }
