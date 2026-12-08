@@ -33,6 +33,5 @@
 - [ ] Онбординг: страница и приветственное всплытие как C# `Features/Onboarding`; тест `OnboardingYieldTests`
 - [ ] Песочница: настоящий `claude -p "привет" --settings <tmp>\claude\settings.json` в отдельной папке даёт в логе события SessionStart / PromptSubmitted / Stopped / SessionEnd (команда из AGENTS.md, exe — Rust)
 - [ ] Демо-сцены `agents`, `permission`, `done`, `onboarding`; снимки посмотрены
-- [ ] G02: поиск Claude/Codex CLI — PATH, `%APPDATA%
-pm`, `%USERPROFILE%\.localin`, `%LOCALAPPDATA%\Programs\claude`, `.exe`/`.cmd`; тест на временных папках
+- [ ] G02: поиск Claude/Codex CLI — PATH, `%APPDATA%\npm`, `%USERPROFILE%\.local\bin`, `%LOCALAPPDATA%\Programs\claude`, `.exe`/`.cmd`; тест на временных папках
 - [ ] G02: CLI не найден, но есть `~/.claude` — «Подключить» всё равно доступна (онбординг и `connections`); сбой подключения — статус с причиной по-русски и запись в лог с путём файла; тест
