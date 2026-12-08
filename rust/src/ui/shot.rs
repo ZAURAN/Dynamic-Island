@@ -22,6 +22,9 @@ const SHOWN_W: f64 = 640.0;
 
 /// Renders `scene`; returns the exit code.
 pub fn run(path: &Path, scene: &str) -> i32 {
+    if let Some(code) = crate::settings_ui::shot(path, scene) {
+        return code;
+    }
     match shot(path, scene) {
         Ok(()) => 0,
         Err(e) => {
