@@ -1,0 +1,557 @@
+//! Агенты: Claude Code and Codex sessions — the working one in compact, «Готово» / «Нужен ответ» peeks, the session list
+//! with permission buttons on the page (C# `AgentsModule`, `AgentsFeature`, `AgentViews`).
+
+use super::{priority, Area, Feature, FeatureCtx, IslandMode, Kind, PeekPayload, PeekRequest, Pointer, PointerKind};
+use crate::agents::codex::Watcher;
+use crate::agents::hooks::{self, CODEX_TRUST_HINT};
+use crate::agents::hub::{AgentPeek, Decision, Event, Hub, Kind as EventKind, PeekOp, Permission, Provider, Session, State};
+use crate::agents::server::{self, now_ms, Inbound, Link};
+use crate::app::log;
+use crate::ui::render::{Draw, Font, Rect, Rgba};
+use crate::ui::widgets::{self, BUTTON_FILL, GRAY_TINT, GREEN, ORANGE, RED, SECONDARY, SEPARATOR, WHITE};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
+
+const CLAUDE: Rgba = (0.851, 0.467, 0.341, 1.0);
+const CODEX: Rgba = (0.961, 0.961, 0.969, 1.0);
+const PATH_FOLDER: &str = "M 3 7 C 3 5.895 3.895 5 5 5 L 9 5 C 9.6 5 10.1 5.2 10.5 5.6 L 12 7 L 19 7 C 20.105 7 21 7.895 21 9 L 3 9 Z M 3 10.5 L 21 10.5 L 21 17 C 21 18.105 20.105 19 19 19 L 5 19 C 3.895 19 3 18.105 3 17 Z";
+// Brand marks on a 24×24 grid.
+const PATH_CLAUDE: &str = "M 4.714 15.956 L 9.432 13.308 L 9.511 13.078 L 9.432 12.95 L 9.201 12.95 L 8.412 12.902 L 5.716 12.829 L 3.379 12.732 L 1.114 12.61 L 0.543 12.489 L 0.009 11.785 L 0.064 11.432 L 0.543 11.111 L 1.229 11.171 L 2.747 11.275 L 5.024 11.432 L 6.675 11.53 L 9.122 11.785 L 9.511 11.785 L 9.565 11.627 L 9.432 11.53 L 9.329 11.432 L 6.973 9.836 L 4.423 8.148 L 3.087 7.176 L 2.365 6.684 L 2.001 6.223 L 1.843 5.215 L 2.498 4.493 L 3.379 4.553 L 3.603 4.614 L 4.496 5.3 L 6.402 6.776 L 8.892 8.609 L 9.256 8.913 L 9.402 8.809 L 9.42 8.737 L 9.256 8.463 L 7.902 6.017 L 6.457 3.527 L 5.813 2.495 L 5.643 1.876 C 5.583 1.621 5.54 1.409 5.54 1.147 L 6.287 0.134 L 6.7 0 L 7.695 0.134 L 8.114 0.498 L 8.734 1.913 L 9.735 4.141 L 11.29 7.17 L 11.745 8.069 L 11.988 8.901 L 12.079 9.156 L 12.237 9.156 L 12.237 9.01 L 12.364 7.304 L 12.601 5.209 L 12.832 2.514 L 12.911 1.755 L 13.287 0.844 L 14.034 0.352 L 14.617 0.631 L 15.096 1.317 L 15.03 1.761 L 14.744 3.612 L 14.186 6.515 L 13.821 8.457 L 14.034 8.457 L 14.277 8.215 L 15.26 6.909 L 16.912 4.845 L 17.64 4.025 L 18.49 3.121 L 19.037 2.69 L 20.069 2.69 L 20.828 3.819 L 20.488 4.985 L 19.425 6.332 L 18.545 7.474 L 17.282 9.174 L 16.493 10.534 L 16.566 10.643 L 16.754 10.625 L 19.607 10.018 L 21.149 9.738 L 22.989 9.423 L 23.821 9.811 L 23.912 10.206 L 23.584 11.013 L 21.617 11.499 L 19.31 11.961 L 15.874 12.774 L 15.831 12.805 L 15.88 12.865 L 17.428 13.011 L 18.09 13.047 L 19.711 13.047 L 22.728 13.272 L 23.517 13.794 L 23.991 14.432 L 23.912 14.917 L 22.698 15.537 L 21.058 15.148 L 17.233 14.237 L 15.922 13.909 L 15.74 13.909 L 15.74 14.019 L 16.833 15.087 L 18.836 16.897 L 21.344 19.228 L 21.471 19.805 L 21.15 20.26 L 20.81 20.212 L 18.606 18.554 L 17.756 17.807 L 15.831 16.186 L 15.704 16.186 L 15.704 16.356 L 16.147 17.006 L 18.49 20.527 L 18.612 21.608 L 18.442 21.96 L 17.835 22.173 L 17.167 22.051 L 15.795 20.127 L 14.38 17.959 L 13.239 16.016 L 13.099 16.095 L 12.425 23.35 L 12.109 23.721 L 11.381 24 L 10.774 23.539 L 10.452 22.792 L 10.774 21.316 L 11.162 19.392 L 11.478 17.862 L 11.763 15.961 L 11.933 15.33 L 11.921 15.288 L 11.781 15.306 L 10.349 17.273 L 8.169 20.218 L 6.445 22.063 L 6.032 22.227 L 5.316 21.857 L 5.382 21.195 L 5.783 20.606 L 8.169 17.57 L 9.608 15.688 L 10.537 14.602 L 10.531 14.444 L 10.476 14.444 L 4.138 18.56 L 3.008 18.706 L 2.523 18.25 L 2.583 17.504 L 2.814 17.261 L 4.721 15.949 Z";
+const PATH_CODEX: &str = "M 22.282 9.821 C 22.825 8.186 22.637 6.397 21.766 4.91 C 20.457 2.632 17.826 1.46 15.256 2.01 C 13.808 0.4 11.611 -0.317 9.492 0.131 C 7.373 0.579 5.653 2.123 4.981 4.182 C 3.293 4.528 1.836 5.585 0.983 7.082 C -0.34 9.357 -0.04 12.227 1.726 14.178 C 1.181 15.812 1.367 17.602 2.237 19.089 C 3.547 21.369 6.18 22.541 8.751 21.989 C 9.895 23.277 11.538 24.01 13.26 24 C 15.894 24.002 18.227 22.302 19.032 19.794 C 20.719 19.447 22.176 18.391 23.029 16.894 C 24.337 14.623 24.035 11.769 22.282 9.821 Z M 13.26 22.429 C 12.209 22.431 11.19 22.062 10.384 21.388 L 10.525 21.308 L 15.304 18.55 C 15.546 18.408 15.695 18.149 15.696 17.869 L 15.696 11.132 L 17.716 12.3 C 17.737 12.31 17.751 12.33 17.754 12.352 L 17.754 17.935 C 17.749 20.415 15.74 22.424 13.26 22.429 Z M 3.599 18.304 C 3.072 17.393 2.883 16.326 3.065 15.29 L 3.207 15.375 L 7.99 18.134 C 8.231 18.275 8.529 18.275 8.77 18.134 L 14.613 14.765 L 14.613 17.097 C 14.612 17.122 14.6 17.145 14.58 17.159 L 9.74 19.95 C 7.589 21.189 4.842 20.452 3.599 18.304 Z M 2.341 7.896 C 2.872 6.979 3.71 6.281 4.706 5.923 L 4.706 11.6 C 4.703 11.879 4.851 12.139 5.094 12.277 L 10.909 15.631 L 8.889 16.799 C 8.866 16.811 8.84 16.811 8.818 16.799 L 3.987 14.013 C 1.841 12.769 1.105 10.023 2.341 7.872 Z M 18.937 11.751 L 13.104 8.364 L 15.119 7.2 C 15.141 7.188 15.168 7.188 15.19 7.2 L 20.02 9.991 C 21.528 10.861 22.398 12.523 22.253 14.258 C 22.108 15.993 20.975 17.488 19.344 18.096 L 19.344 12.418 C 19.335 12.14 19.181 11.886 18.937 11.751 Z M 20.948 8.728 L 20.806 8.643 L 16.032 5.861 C 15.79 5.719 15.489 5.719 15.247 5.861 L 9.409 9.23 L 9.409 6.897 C 9.406 6.873 9.417 6.85 9.437 6.836 L 14.268 4.049 C 15.779 3.179 17.657 3.26 19.088 4.258 C 20.518 5.256 21.243 6.99 20.948 8.709 Z M 8.306 12.863 L 6.287 11.699 C 6.266 11.687 6.252 11.666 6.248 11.643 L 6.248 6.074 C 6.251 4.33 7.26 2.745 8.84 2.005 C 10.419 1.266 12.283 1.506 13.624 2.621 L 13.482 2.701 L 8.704 5.459 C 8.462 5.601 8.313 5.86 8.311 6.14 Z M 9.404 10.498 L 12.006 8.998 L 14.613 10.498 L 14.613 13.497 L 12.016 14.997 L 9.409 13.497 Z";
+
+const AGENTS_MIN_H: f64 = 128.0;
+const AGENTS_MAX_H: f64 = 328.0;
+const ROW_BASE: f64 = 56.0;
+const ROW_EXTRA: f64 = 36.0;
+const AGENT_PEEK: Duration = Duration::from_secs(4);
+/// A button that just appeared cannot answer: a press that opened the island, or one under the cursor, never counts.
+const ARM_DELAY: Duration = Duration::from_millis(400);
+const SWEEP_EVERY: Duration = Duration::from_secs(1);
+pub const PILLS: [(&str, Decision); 3] = [("Разрешить", Decision::Allow), ("Отклонить", Decision::Deny), ("В терминале", Decision::Terminal)];
+
+/// Star turn (6 s), breath (0.9 to 1.0, 1.2 s period) at `t` seconds.
+fn glyph_motion(t: f64) -> (f64, f64) {
+    (t * 60.0 % 360.0, 0.9 + 0.05 * (1.0 - (std::f64::consts::PI * t / 0.6).cos()))
+}
+
+fn time(d: Duration) -> String {
+    let s = d.as_secs();
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+fn elapsed(now_ms: i64, started: i64) -> String {
+    time(Duration::from_millis((now_ms - started).max(0) as u64))
+}
+
+fn one_line(s: &str) -> String {
+    s.split(['\n', '\r', '\t']).map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+fn status(s: &Session) -> (String, Rgba) {
+    match s.state {
+        State::Thinking => (s.action.clone().unwrap_or_else(|| "Думает…".into()), SECONDARY),
+        State::RunningTool => (s.action.clone().unwrap_or_else(|| "Работает".into()), SECONDARY),
+        State::WaitingPermission => match &s.pending {
+            Some(p) => (format!("Просит: {}", p.action), ORANGE),
+            None => ("Ждёт ответа в терминале".into(), ORANGE),
+        },
+        State::WaitingInput => (if s.action.as_deref() == Some("Прервано") { "Прервано · ждёт тебя" } else { "Ждёт тебя" }.into(), SECONDARY),
+        State::Done => ("Готово".into(), GREEN),
+        State::Error => ("Ошибка".into(), RED),
+        State::Starting => ("Запущен".into(), SECONDARY),
+    }
+}
+
+fn row_height(s: &Session) -> f64 {
+    ROW_BASE + if s.has_message() { ROW_EXTRA } else { 0.0 } + if s.pending.is_some() { ROW_EXTRA } else { 0.0 }
+}
+
+pub fn agents_total(hub: &Hub) -> f64 {
+    hub.sessions().iter().map(|s| row_height(s)).sum()
+}
+
+/// Height of the session list; what does not fit scrolls.
+pub fn agents_height(hub: &Hub) -> f64 {
+    agents_total(hub).clamp(AGENTS_MIN_H, AGENTS_MAX_H)
+}
+
+fn pill_rects(d: &Draw, x: f64, y: f64) -> [Rect; 3] {
+    let mut x = x;
+    PILLS.map(|(label, _)| {
+        let r = Rect { x, y, w: widgets::pill_width(d, label), h: 28.0 };
+        x += r.w + 8.0;
+        r
+    })
+}
+
+fn pills(d: &Draw, rects: &[Rect; 3]) {
+    for (i, r) in rects.iter().enumerate() {
+        widgets::pill(d, *r, PILLS[i].0, i == 0);
+    }
+}
+
+/// Claude starburst (coral) or Codex mark (white); working, the star turns and breathes.
+fn glyph(d: &Draw, provider: Provider, working: bool, x: f64, cy: f64, size: f64) {
+    let (angle, scale) = if working { glyph_motion(d.clock) } else { (0.0, 1.0) };
+    let (mark, c) = if provider == Provider::Codex { (PATH_CODEX, CODEX) } else { (PATH_CLAUDE, CLAUDE) };
+    d.path(mark, (x + size / 2.0, cy), size * scale, angle, c);
+}
+
+/// What one drawn session row answers to.
+struct RowHit {
+    folder: Rect,
+    cwd: Option<String>,
+    pills: Option<([Rect; 3], u64)>,
+}
+
+pub struct AgentsFeature {
+    ctx: FeatureCtx,
+    hub: Hub,
+    running: bool,
+    watcher: Option<Arc<AtomicBool>>,
+    scroll: f64,
+    buttons_since: Instant,
+    pending_ids: Vec<u64>,
+    armed: Option<(u64, Decision)>,
+    rows: Vec<RowHit>,
+    seen_visual: (IslandMode, Option<Kind>),
+    swept_at: Instant,
+    shown_second: i64,
+}
+
+/// Starts the hook server for the whole app (hooks, and `show-settings` from a second launch). A busy port: logged, the island runs without hooks.
+pub fn start_server(ctx: &FeatureCtx) {
+    let s = ctx.settings();
+    let port = ctx.args().port.unwrap_or(s.port());
+    let poster = ctx.poster();
+    let link = Link::new(move |m| match m {
+        Inbound::ShowSettings => poster.post(Box::new(|app| app.open_settings())),
+        m => poster.post_feature::<AgentsFeature>(move |f, ctx| f.inbound(m, ctx)),
+    });
+    let timeout = Duration::from_secs(s.approval_timeout_sec.clamp(15, 300) as u64);
+    if server::start(port, s.hook_token.clone(), link, timeout) {
+        log::info(format!("hook server on 127.0.0.1:{port}"));
+    } else {
+        log::warn(format!("port {port} is busy: agent hooks won't reach the island"));
+    }
+}
+
+impl AgentsFeature {
+    pub fn new(ctx: &FeatureCtx) -> Self {
+        Self {
+            ctx: ctx.clone(),
+            hub: Hub::default(),
+            running: false,
+            watcher: None,
+            scroll: 0.0,
+            buttons_since: Instant::now(),
+            pending_ids: Vec::new(),
+            armed: None,
+            rows: Vec::new(),
+            seen_visual: (IslandMode::Idle, None),
+            swept_at: Instant::now(),
+            shown_second: 0,
+        }
+    }
+
+    /// News from the hook server and the Codex watcher.
+    pub fn inbound(&mut self, m: Inbound, ctx: &FeatureCtx) {
+        match m {
+            Inbound::Ask { event, permission, answer } => {
+                if self.running && ctx.settings().approvals_in_island && ctx.visual().mode != IslandMode::Hidden {
+                    self.hub.request_permission(permission, answer);
+                } else {
+                    if self.running {
+                        self.hub.apply(event); // shown as «waiting in the terminal»
+                    }
+                    _ = answer.send(Decision::Terminal);
+                }
+            }
+            _ if !self.running => return,
+            Inbound::Hook(e) => self.hub.apply(e),
+            Inbound::File(e) => self.hub.apply_from_file(e),
+            Inbound::Cancel(id) => self.hub.resolve(id, Decision::Terminal),
+            Inbound::ShowSettings => {}
+        }
+        self.sync();
+    }
+
+    /// Hub changes → peeks, presence, a frame.
+    fn sync(&mut self) {
+        for op in self.hub.drain_peeks() {
+            match op {
+                PeekOp::Show { key, payload, sticky, priority } => {
+                    let duration = if sticky { Duration::ZERO } else { AGENT_PEEK };
+                    self.ctx.hub().request_peek(PeekRequest { kind: Kind::Agents, key, duration, sticky, priority, payload: PeekPayload::new(payload) });
+                }
+                PeekOp::Dismiss(key) => self.ctx.hub().dismiss_peek(&key),
+            }
+        }
+        let ids: Vec<u64> = self.hub.sessions().iter().filter_map(|s| s.pending.as_ref().map(|p| p.request_id)).collect();
+        if ids != self.pending_ids {
+            self.pending_ids = ids;
+            self.buttons_since = Instant::now();
+            self.armed = None;
+        }
+        self.scroll = self.scroll.min(self.max_scroll());
+        let presence = self.hub.presence();
+        let mut hub = self.ctx.hub();
+        if hub.presence(Kind::Agents) != presence {
+            hub.set_presence(Kind::Agents, presence);
+        }
+        hub.redraw();
+    }
+
+    fn max_scroll(&self) -> f64 {
+        (agents_total(&self.hub) - agents_height(&self.hub)).max(0.0)
+    }
+
+    /// A new screen (mode or content changed): buttons wait again, the list scrolls to the top.
+    fn note_visual(&mut self) {
+        let v = self.ctx.visual();
+        if (v.mode, v.content) != self.seen_visual {
+            self.seen_visual = (v.mode, v.content);
+            self.buttons_since = Instant::now();
+            self.armed = None;
+            self.scroll = 0.0;
+        }
+    }
+
+    /// The permission button under the cursor: it answers exactly the request drawn in that row.
+    fn pill_at(&self, x: f64, y: f64) -> Option<(u64, Decision)> {
+        self.rows.iter().find_map(|row| {
+            let (rects, id) = row.pills.as_ref()?;
+            let i = rects.iter().position(|r| r.contains(x, y))?;
+            Some((*id, PILLS[i].1))
+        })
+    }
+
+    fn rim(&self, d: &mut Draw, r: Rect, radius: f64, inset: f64, width: f64, alpha: f32) {
+        let a = d.alpha;
+        d.alpha = a * alpha;
+        // the top edge sits above the clip: an orange rim along the sides and the bottom, inside the shape
+        d.stroke_round(Rect { x: r.x + inset, y: r.y - radius, w: r.w - 2.0 * inset, h: r.h - inset + radius }, (radius - inset).max(1.0), width, ORANGE);
+        d.alpha = a;
+    }
+
+    fn demo_hub() -> (Hub, Permission) {
+        let now = now_ms();
+        let e = |provider, id: &str, kind, ago: i64, cwd: Option<&str>, action: Option<&str>, message: Option<&str>| Event {
+            provider,
+            session: id.into(),
+            kind,
+            at: now - ago * 1000,
+            cwd: cwd.map(Into::into),
+            tool: None,
+            action: action.map(Into::into),
+            message: message.map(Into::into),
+        };
+        let mut hub = Hub::default();
+        hub.apply(e(Provider::Claude, "island", EventKind::PromptSubmitted, 134, Some("C:\\Projects\\dynamic-island"), None, None));
+        hub.apply(e(Provider::Claude, "island", EventKind::ToolStarted, 3, None, Some("Правит IslandWindow.cs"), None));
+        hub.apply(e(Provider::Codex, "billing", EventKind::PromptSubmitted, 71, Some("C:\\Projects\\billing"), None, None));
+        hub.apply(e(Provider::Codex, "billing", EventKind::ToolStarted, 2, None, Some("Запускает cargo test"), None));
+        hub.apply(e(Provider::Claude, "landing", EventKind::Stopped, 58, Some("C:\\Projects\\landing"), None, Some("Готово: все 34 теста прошли, сборка зелёная. Обновил README, поправил отступы в шапке лендинга и добавил тёмную тему.")));
+        let p = Permission { request_id: 1, provider: Provider::Claude, session: "island".into(), tool: "Bash".into(), action: "Запускает npm test".into(), at: now, cwd: None };
+        let (tx, rx) = mpsc::channel();
+        std::mem::forget(rx);
+        hub.request_permission(p.clone(), tx);
+        hub.drain_peeks();
+        (hub, p)
+    }
+}
+
+impl Feature for AgentsFeature {
+    fn kind(&self) -> Kind {
+        Kind::Agents
+    }
+
+    fn title(&self) -> &'static str {
+        "Агенты"
+    }
+
+    fn glyph(&self) -> &'static str {
+        "\u{E99A}"
+    }
+
+    fn has_page(&self) -> bool {
+        true
+    }
+
+    fn compact_width(&self) -> f64 {
+        320.0
+    }
+
+    fn page_height(&self) -> f64 {
+        agents_height(&self.hub)
+    }
+
+    fn draw_compact(&mut self, d: &mut Draw, left: Rect, right: Rect) {
+        self.note_visual();
+        let Some(p) = self.hub.primary() else { return };
+        let cy = left.cy();
+        glyph(d, p.provider, p.state.working(), left.x + 14.0, cy, 16.0);
+        let mut x = right.right() - 14.0;
+        if p.state == State::Done {
+            x -= 17.0;
+            widgets::check(d, x, cy - 8.5, 17.0);
+        }
+        let (label, c) = match p.state {
+            State::Thinking | State::RunningTool => (elapsed(d.now_ms, p.turn_started), SECONDARY),
+            State::WaitingPermission => (if p.pending.is_some() { "Разрешение" } else { "В терминале" }.to_string(), ORANGE),
+            State::WaitingInput => ("Ждёт тебя".to_string(), SECONDARY),
+            State::Error => ("Ошибка".to_string(), RED),
+            _ => (String::new(), SECONDARY),
+        };
+        if !label.is_empty() {
+            let w = d.text_width(&label, Font::Body) + 2.0;
+            x -= w;
+            d.text(&label, Font::Body, Rect { x, y: cy - 10.0, w, h: 20.0 }, c);
+        }
+        let n = self.hub.sessions().len();
+        if n > 1 {
+            let text = n.to_string();
+            let text_w = d.text_width(&text, Font::Caption) + 1.0;
+            let w = (text_w + 10.0).max(18.0);
+            x -= w + 8.0;
+            let r = Rect { x, y: cy - 9.0, w, h: 18.0 };
+            d.round(r, 9.0, BUTTON_FILL);
+            d.text(&text, Font::Caption, Rect { x: x + (w - text_w) / 2.0, w: text_w, ..r }, WHITE);
+        }
+        let name_x = left.x + 38.0;
+        d.text(&p.project(), Font::Body, Rect { x: name_x, y: cy - 10.0, w: (x - 8.0 - name_x).clamp(0.0, 170.0), h: 20.0 }, WHITE);
+    }
+
+    fn draw_peek(&mut self, d: &mut Draw, r: Rect, payload: &PeekPayload) {
+        self.note_visual();
+        let (left, right, cy) = (r.x, r.right(), r.cy());
+        match payload.get::<AgentPeek>() {
+            Some(AgentPeek::Permission(p)) => {
+                let pulse = (0.675 + 0.325 * (std::f64::consts::PI * d.clock).cos()) as f32;
+                let radius = crate::island::layout::PEEK.r;
+                self.rim(d, r, radius, 3.5, 7.0, pulse * 0.22);
+                self.rim(d, r, radius, 1.0, 2.0, pulse);
+                glyph(d, p.provider, false, left + 18.0, 20.0, 16.0);
+                let project = self.hub.sessions().iter().find(|x| x.provider == p.provider && x.id == p.session).map_or(p.provider.name().to_string(), |x| x.project());
+                let project_w = d.text_width(&project, Font::PeekSub).min(130.0) + 2.0;
+                let title = if p.action.is_empty() { "Нужно разрешение" } else { &p.action };
+                d.text(title, Font::PeekTitle, Rect { x: left + 42.0, y: 9.0, w: right - 18.0 - project_w - 8.0 - left - 42.0, h: 22.0 }, WHITE);
+                d.text(&project, Font::PeekSub, Rect { x: right - 18.0 - project_w, y: 9.0, w: project_w, h: 22.0 }, SECONDARY);
+                pills(d, &pill_rects(d, left + 18.0, r.bottom() - 9.0 - 28.0));
+            }
+            Some(AgentPeek::Done { project, subtitle }) => {
+                widgets::circle(d, left + 18.0, cy, 44.0, GREEN);
+                widgets::check(d, left + 28.0, cy - 12.0, 24.0);
+                widgets::peek_texts(d, left + 74.0, right, cy, &format!("Готово · {project}"), subtitle, SECONDARY);
+            }
+            Some(AgentPeek::Notice { provider, title, subtitle, warning }) => {
+                widgets::circle(d, left + 18.0, cy, 44.0, if *warning { ORANGE } else { GRAY_TINT });
+                glyph(d, *provider, false, left + 30.0, cy, 20.0);
+                widgets::peek_texts(d, left + 74.0, right, cy, title, subtitle, if *warning { ORANGE } else { SECONDARY });
+            }
+            None => {}
+        }
+    }
+
+    fn draw_page(&mut self, d: &mut Draw, r: Rect) {
+        self.note_visual();
+        self.rows.clear();
+        let (x, right) = (r.x, r.right());
+        let sessions = self.hub.sessions();
+        if sessions.is_empty() {
+            let cy = r.cy();
+            glyph(d, Provider::Claude, false, r.x + r.w / 2.0 - 14.0, cy - 30.0, 28.0);
+            let centered = |t: &str, f: Font, y: f64, c: Rgba| {
+                let w = d.text_width(t, f) + 2.0;
+                d.text(t, f, Rect { x: r.x + r.w / 2.0 - w / 2.0, y, w, h: 20.0 }, c);
+            };
+            centered("Сессий нет", Font::Project, cy - 8.0, WHITE);
+            centered("Запустите Claude Code или Codex — сессии появятся здесь", Font::Caption, cy + 14.0, SECONDARY);
+            return;
+        }
+        let scroll = self.scroll;
+        let mut rows = Vec::new();
+        d.clip(r, |d| {
+            let mut y = r.y - scroll;
+            for (i, p) in sessions.iter().enumerate() {
+                let h = row_height(p);
+                if i > 0 {
+                    d.round(Rect { x, y, w: right - x, h: 1.0 }, 0.0, SEPARATOR);
+                }
+                let cy = y + 8.0 + 20.0;
+                glyph(d, p.provider, p.state.working(), x, cy, 18.0);
+                let mut text_right = right - 36.0;
+                d.path(PATH_FOLDER, (right - 14.0, y + 28.0), 15.0, 0.0, if p.cwd.is_some() { SECONDARY } else { (SECONDARY.0, SECONDARY.1, SECONDARY.2, SECONDARY.3 * 0.35) });
+                if p.state == State::Done {
+                    text_right -= 22.0;
+                    widgets::check(d, text_right, cy - 8.0, 16.0);
+                }
+                if p.state.working() {
+                    let t = elapsed(d.now_ms, p.turn_started);
+                    let w = d.text_width(&t, Font::Small) + 2.0;
+                    text_right -= w + 6.0;
+                    d.text(&t, Font::Small, Rect { x: text_right, y: cy - 9.0, w, h: 18.0 }, SECONDARY);
+                }
+                let tx = x + 30.0;
+                let tw = (text_right - 8.0 - tx).max(0.0);
+                d.text(&p.project(), Font::Project, Rect { x: tx, y: y + 10.0, w: tw, h: 20.0 }, WHITE);
+                let (text, c) = status(p);
+                d.text(&text, Font::Small, Rect { x: tx, y: y + 30.0, w: tw, h: 16.0 }, c);
+                if p.has_message() {
+                    d.text(&one_line(p.last_message.as_deref().unwrap_or("")), Font::Wrapped, Rect { x: tx, y: y + 50.0, w: right - tx, h: 32.0 }, SECONDARY);
+                }
+                let pill_hit = p.pending.as_ref().map(|pending| {
+                    let rects = pill_rects(d, tx, y + h - 8.0 - 28.0);
+                    pills(d, &rects);
+                    (rects, pending.request_id)
+                });
+                rows.push(RowHit { folder: Rect { x: right - 28.0, y: y + 14.0, w: 28.0, h: 28.0 }, cwd: p.cwd.clone(), pills: pill_hit });
+                y += h;
+            }
+        });
+        self.rows = rows;
+    }
+
+    fn on_pointer(&mut self, ev: &Pointer, area: Area) -> bool {
+        if area != Area::Page {
+            return false;
+        }
+        let (x, y) = (ev.pos.x, ev.pos.y);
+        match ev.kind {
+            PointerKind::Down => {
+                self.armed = (self.buttons_since.elapsed() >= ARM_DELAY).then(|| self.pill_at(x, y)).flatten();
+                self.armed.is_some()
+            }
+            PointerKind::Up => {
+                if let Some(armed) = self.armed.take() {
+                    if Some(armed) == self.pill_at(x, y) {
+                        self.hub.resolve(armed.0, armed.1);
+                        self.sync();
+                    }
+                    return true;
+                }
+                if let Some(dir) = self.rows.iter().find(|row| row.folder.contains(x, y)).and_then(|row| row.cwd.clone()) {
+                    if std::path::Path::new(&dir).is_dir() {
+                        _ = std::process::Command::new("explorer.exe").arg(dir.trim_end_matches('\\')).spawn();
+                    }
+                }
+                true
+            }
+            PointerKind::Wheel(delta) => {
+                self.scroll = (self.scroll - delta / 120.0 * 40.0).clamp(0.0, self.max_scroll());
+                self.ctx.hub().redraw();
+                true
+            }
+            PointerKind::Leave => {
+                self.armed = None;
+                false
+            }
+            PointerKind::Move => false,
+        }
+    }
+
+    fn tick(&mut self, now: Instant) -> bool {
+        if self.running && now - self.swept_at >= SWEEP_EVERY {
+            self.swept_at = now;
+            if self.hub.sweep(now_ms()) {
+                self.sync();
+            }
+        }
+        let motion = match self.ctx.visible_area(Kind::Agents) {
+            Some(Area::Peek) => self.ctx.hub().current_peek().is_some_and(|p| matches!(p.payload.get::<AgentPeek>(), Some(AgentPeek::Permission(_)))),
+            Some(Area::Compact) => self.hub.primary().is_some_and(|s| s.state.working()),
+            Some(Area::Page) => self.hub.any_working(),
+            None => false,
+        };
+        if motion && !self.ctx.is_demo() {
+            return true;
+        }
+        // the turn timers: one frame per second while agents are on screen
+        let second = now_ms() / 1000;
+        self.ctx.visible_area(Kind::Agents).is_some() && std::mem::replace(&mut self.shown_second, second) != second
+    }
+
+    fn handle_command_line(&mut self, ctx: &FeatureCtx) {
+        let args = ctx.args();
+        if ctx.is_demo() || !(args.disconnect_all || args.connect_claude || args.connect_codex) {
+            return;
+        }
+        let s = ctx.settings();
+        let (port, token) = (args.port.unwrap_or(s.port()), s.hook_token.clone());
+        let paths = ctx.paths();
+        // a sandboxed run touches an agent's config only when its path was given explicitly
+        if !paths.sandboxed || args.claude_settings.is_some() {
+            let path = &paths.claude_settings;
+            let done = if args.disconnect_all { hooks::uninstall_hooks(path).map(|_| false) } else if args.connect_claude { hooks::install_hooks(path, &hooks::claude_hooks(port, &token)).map(|_| true) } else { Err(String::new()) };
+            match done {
+                Ok(on) => {
+                    log::info(format!("claude hooks {} {}", if on { "installed into" } else { "removed from" }, path.display()));
+                    ctx.update_settings(|s| s.claude_connected = on);
+                }
+                Err(e) if !e.is_empty() => log::warn(format!("claude hooks: {e}")),
+                Err(_) => {}
+            }
+        } else {
+            log::warn("sandboxed run without --claude-settings: the real Claude settings are left alone");
+        }
+        if !paths.sandboxed || args.codex_home.is_some() {
+            let path = paths.codex_home.join("hooks.json");
+            let done = if args.disconnect_all { hooks::uninstall_hooks(&path).map(|_| false) } else if args.connect_codex { hooks::install_hooks(&path, &hooks::codex_hooks(port, &token)).map(|_| true) } else { Err(String::new()) };
+            match done {
+                Ok(on) => {
+                    log::info(format!("codex hooks {} {}", if on { "installed into" } else { "removed from" }, path.display()));
+                    if on {
+                        log::info(CODEX_TRUST_HINT);
+                    }
+                    ctx.update_settings(|s| s.codex_approvals_connected = on);
+                }
+                Err(e) if !e.is_empty() => log::warn(format!("codex hooks: {e}")),
+                Err(_) => {}
+            }
+        } else {
+            log::warn("sandboxed run without --codex-home: the real Codex hooks are left alone");
+        }
+    }
+
+    fn start(&mut self, ctx: &FeatureCtx) {
+        self.running = true;
+        let poster = ctx.poster();
+        let watcher = Watcher::new(&ctx.paths().codex_home, now_ms(), move |e| poster.post_feature::<AgentsFeature>(move |f, ctx| f.inbound(Inbound::File(e), ctx)));
+        self.watcher = Some(watcher.spawn());
+        self.sync();
+    }
+
+    fn stop(&mut self, _ctx: &FeatureCtx) {
+        self.running = false;
+        if let Some(stop) = self.watcher.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        for id in std::mem::take(&mut self.pending_ids) {
+            self.hub.resolve(id, Decision::Terminal);
+        }
+        self.hub = Hub::default();
+        self.rows.clear();
+    }
+
+    fn demo(&mut self, ctx: &FeatureCtx, scenario: &str) {
+        if !matches!(scenario, "agents" | "agents-compact" | "permission" | "done" | "bubble") {
+            return;
+        }
+        let (hub, permission) = Self::demo_hub();
+        self.hub = hub;
+        let mut h = ctx.hub();
+        h.set_presence(Kind::Agents, if scenario == "bubble" { priority::AGENT_DONE } else { self.hub.presence() });
+        let peek = |payload: AgentPeek| PeekRequest { kind: Kind::Agents, key: "demo".into(), duration: Duration::ZERO, sticky: true, priority: priority::AGENT_PERMISSION, payload: PeekPayload::new(payload) };
+        match scenario {
+            "agents" => h.request_page(Kind::Agents),
+            "permission" => h.request_peek(peek(AgentPeek::Permission(permission))),
+            "done" => h.request_peek(peek(AgentPeek::Done { project: "landing".into(), subtitle: "Все тесты прошли".into() })),
+            _ => {}
+        }
+    }
+}
