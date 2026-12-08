@@ -265,7 +265,12 @@ pub struct Painter {
     fonts: Fonts,
     images: RefCell<Vec<(u64, ID2D1Bitmap1)>>,
     round_caps: ID2D1StrokeStyle,
+    /// Softens content while it fades in or out; None = drawn sharp.
+    blur: Option<ID2D1Effect>,
 }
+
+/// Drawing recorded for an effect: `Draw::record`, then `Draw::draw_blurred`.
+pub struct Recorded(ID2D1CommandList);
 
 impl Painter {
     fn new(device: &ID3D11Device) -> Result<Self> {
@@ -286,7 +291,8 @@ impl Painter {
                 },
                 None,
             )?;
-            Ok(Self { factory, dc, brush, fonts: Fonts::new()?, images: RefCell::new(Vec::new()), round_caps })
+            let blur = dc.CreateEffect(&CLSID_D2D1GaussianBlur).ok();
+            Ok(Self { factory, dc, brush, fonts: Fonts::new()?, images: RefCell::new(Vec::new()), round_caps, blur })
         }
     }
 
@@ -416,6 +422,47 @@ impl Draw<'_> {
         unsafe {
             self.p.dc.PopLayer();
             ManuallyDrop::drop(&mut params.geometricMask);
+        }
+    }
+
+    /// Records what `f` draws instead of drawing it. Only with no clip or layer pushed (the target changes meanwhile).
+    pub fn record(&mut self, f: impl FnOnce(&mut Self)) -> Option<Recorded> {
+        let dc = self.p.dc.clone();
+        let (target, list) = unsafe { (dc.GetTarget().ok()?, dc.CreateCommandList().ok()?) };
+        // a new target may bring its own DPI: keep the window's
+        let (mut dpi_x, mut dpi_y) = (0.0f32, 0.0f32);
+        unsafe {
+            dc.GetDpi(&mut dpi_x, &mut dpi_y);
+            dc.SetTarget(&list);
+            dc.SetDpi(dpi_x, dpi_y);
+        }
+        f(self);
+        unsafe {
+            dc.SetTarget(&target);
+            dc.SetDpi(dpi_x, dpi_y);
+            list.Close().ok()?;
+        }
+        Some(Recorded(list))
+    }
+
+    /// Draws a recording softened by a Gaussian blur of `radius` DIP (standard deviation); the recording keeps the
+    /// alpha and transforms it was drawn with.
+    pub fn draw_blurred(&self, rec: &Recorded, radius: f64) {
+        let dc = &self.p.dc;
+        unsafe {
+            let mut saved = Matrix3x2::default();
+            dc.GetTransform(&mut saved);
+            dc.SetTransform(&Matrix3x2::identity());
+            let blurred = self.p.blur.as_ref().and_then(|fx| {
+                fx.SetInput(0, &rec.0, true);
+                fx.SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &(radius.max(0.0) as f32).to_le_bytes()).ok()?;
+                fx.GetOutput().ok()
+            });
+            match blurred {
+                Some(image) => dc.DrawImage(&image, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER),
+                None => dc.DrawImage(&rec.0, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER),
+            }
+            dc.SetTransform(&saved);
         }
     }
 

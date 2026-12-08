@@ -1,5 +1,5 @@
 //! The island window (C# `IslandWindow` plumbing): one transparent topmost no-activate popup on the chosen monitor,
-//! frames only while something moves, cursor polling for hover and click-through, input routed to features,
+//! frames only while something moves (in step with the compositor), cursor polling for hover and click-through, input routed to features,
 //! fullscreen hiding and tucking, keyboard focus mode, file drops. What is drawn lives in `ui::stage`.
 
 use super::droptarget::DropTarget;
@@ -8,14 +8,18 @@ use super::stage::{reduced_motion, tuck_probe_half_width, Stage, TUCK_PROBE_H};
 use crate::app::settings::AppSettings;
 use crate::app::{log, with_app};
 use crate::features::{guard, Area, FeatureCtx, Key, Pointer, PointerKind, Registry};
-use crate::island::layout::{WINDOW_H, WINDOW_W};
+use crate::island::layout::{self, TOP_GAP};
 use crate::island::{IslandMode, Kind};
 use crate::platform::foreground::{self, Watcher, WM_FOREGROUND, WM_FOREGROUND_MOVED};
 use crate::platform::monitors::{self, MonitorInfo};
 use std::path::PathBuf;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::thread::{self, Thread};
+use std::time::{Duration, Instant};
 use windows::core::{w, Result};
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::OleInitialize;
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
@@ -24,11 +28,93 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 const CLEAR: Rgba = (0.0, 0.0, 0.0, 0.0);
 
+/// Feature loops (spinners, equalizers) with the island at rest: ~30 frames a second is plenty.
 const FRAME_TIMER: usize = 1;
 const CURSOR_TIMER: usize = 2;
 /// While hidden by fullscreen: leaving it doesn't always change the foreground (window closed → nothing active).
 const FULLSCREEN_POLL: usize = 3;
 const LOCATION_DEBOUNCE: usize = 4;
+/// A compositor frame went by (posted by the pacer thread).
+const WM_VSYNC: u32 = WM_APP + 10;
+
+/// While the island animates, wakes the UI thread once per compositor frame: `DwmFlush` returns after each DWM
+/// composition pass, so frames are drawn in step with the screen instead of on a timer that drifts against it.
+/// At rest the thread sleeps and no frames are drawn.
+struct Pacer {
+    active: Arc<AtomicBool>,
+    /// A WM_VSYNC is in the queue: don't pile up more while the UI thread is busy.
+    pending: Arc<AtomicBool>,
+    /// When the last frame went by, ns after `base`.
+    stamp: Arc<AtomicU64>,
+    base: Instant,
+    thread: Thread,
+}
+
+impl Pacer {
+    fn start(hwnd: HWND) -> Self {
+        let (active, pending, stamp, base) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)), Instant::now());
+        let (a, p, st, raw) = (active.clone(), pending.clone(), stamp.clone(), hwnd.0 as isize);
+        let thread = thread::Builder::new()
+            .name("vsync".into())
+            .spawn(move || loop {
+                if !a.load(Ordering::Acquire) {
+                    thread::park();
+                    continue;
+                }
+                let t = Instant::now();
+                // DWM idle (nothing presented yet) or composition off: don't spin, wait about a frame
+                if unsafe { DwmFlush() }.is_err() || t.elapsed() < Duration::from_micros(500) {
+                    thread::sleep(Duration::from_millis(8));
+                }
+                st.store(base.elapsed().as_nanos() as u64, Ordering::Release);
+                if !p.swap(true, Ordering::AcqRel) && unsafe { PostMessageW(Some(HWND(raw as *mut _)), WM_VSYNC, WPARAM(0), LPARAM(0)) }.is_err() {
+                    p.store(false, Ordering::Release);
+                }
+            })
+            .expect("vsync thread")
+            .thread()
+            .clone();
+        Self { active, pending, stamp, base, thread }
+    }
+
+    fn run(&self, on: bool) {
+        if self.active.swap(on, Ordering::AcqRel) != on && on {
+            self.thread.unpark();
+        }
+    }
+
+    /// The frame being handled: clears the queue flag, returns its time.
+    fn take(&self) -> Instant {
+        self.pending.store(false, Ordering::Release);
+        self.base + Duration::from_nanos(self.stamp.load(Ordering::Acquire))
+    }
+}
+
+/// Debug builds: frames per second of each animation, in the log.
+#[derive(Default)]
+struct FrameCount {
+    first: Option<Instant>,
+    last: Option<Instant>,
+    frames: u32,
+}
+
+impl FrameCount {
+    fn frame(&mut self, at: Instant) {
+        self.first.get_or_insert(at);
+        self.last = Some(at);
+        self.frames += 1;
+    }
+
+    fn report(&mut self) {
+        if let (Some(a), Some(b)) = (self.first, self.last) {
+            let secs = (b - a).as_secs_f64();
+            if self.frames > 2 && secs > 0.0 {
+                log::info(format!("animation: {} frames in {:.0} ms = {:.1} fps", self.frames, secs * 1000.0, (self.frames - 1) as f64 / secs));
+            }
+        }
+        *self = Self::default();
+    }
+}
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
@@ -64,6 +150,11 @@ pub struct Island {
     /// Window top-left in physical pixels.
     origin_px: (i32, i32),
     stage: Stage,
+    /// `islandScale`: a unit of the island is this many DIP.
+    scale: f64,
+    pacer: Pacer,
+    frames: FrameCount,
+    /// 0 = no frames, 1 = compositor frames (animating), else the feature timer period in ms.
     period: u32,
     last_frame: Instant,
     click_through: bool,
@@ -98,7 +189,8 @@ impl Island {
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: instance.into(), lpszClassName: class, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
             let settings = ctx.settings();
             let monitor = monitors::resolve(settings.monitor_device_name.as_deref());
-            let (x, y, w, h) = placement(&monitor);
+            let scale = layout::clamp_scale(settings.island_scale);
+            let (x, y, w, h) = placement(&monitor, scale);
             let hwnd = CreateWindowExW(
                 WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
                 class,
@@ -115,15 +207,20 @@ impl Island {
             )?;
             // WS_EX_TRANSPARENT lets clicks through only together with WS_EX_LAYERED; fully opaque, DComp draws the pixels
             SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
-            let gfx = Gfx::new(hwnd, w as u32, h as u32, monitor.scale)?;
-            log::info(format!("island window {w}x{h} px at scale {} on {}", monitor.scale, monitor.device_name));
+            let gfx = Gfx::new(hwnd, w as u32, h as u32, monitor.scale * scale)?;
+            log::info(format!("island window {w}x{h} px at scale {} × {scale} on {}", monitor.scale, monitor.device_name));
+            let mut stage = Stage::new(reduced_motion());
+            stage.set_scale(scale);
             let island = Self {
                 hwnd,
                 gfx: Some(gfx),
                 origin_px: (x, y),
                 monitor_name: settings.monitor_device_name.clone(),
                 monitor,
-                stage: Stage::new(reduced_motion()),
+                stage,
+                scale,
+                pacer: Pacer::start(hwnd),
+                frames: FrameCount::default(),
                 period: 0,
                 last_frame: Instant::now(),
                 click_through: true,
@@ -155,7 +252,11 @@ impl Island {
         self.stage.set_idle_style(s.idle_style);
         self.hide_in_fullscreen = s.hide_in_fullscreen;
         self.tuck_over_windows = s.tuck_over_windows;
-        if s.monitor_device_name != self.monitor_name {
+        let scale = layout::clamp_scale(s.island_scale);
+        let rescaled = self.stage.set_scale(scale);
+        if s.monitor_device_name != self.monitor_name || rescaled {
+            // a new size: the window and its swap chain are rebuilt at once
+            self.scale = scale;
             self.monitor_name = s.monitor_device_name.clone();
             self.move_to_monitor();
         }
@@ -173,14 +274,19 @@ impl Island {
     /// Re-reads the monitor (setting, DPI, displays changed), moves and resizes the window to it.
     fn move_to_monitor(&mut self) {
         self.monitor = monitors::resolve(self.monitor_name.as_deref());
-        let (x, y, w, h) = placement(&self.monitor);
+        let (x, y, w, h) = placement(&self.monitor, self.scale);
         self.origin_px = (x, y);
         unsafe { _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE) };
         // a new size or DPI: a new swap chain
         self.gfx = None;
-        self.gfx = Gfx::new(self.hwnd, w as u32, h as u32, self.monitor.scale).map_err(|e| log::warn(format!("render setup failed: {e}"))).ok();
+        self.gfx = Gfx::new(self.hwnd, w as u32, h as u32, self.px_per_unit()).map_err(|e| log::warn(format!("render setup failed: {e}"))).ok();
         self.dirty = true;
-        log::info(format!("island on {} ({}x{} px, scale {})", self.monitor.device_name, w, h, self.monitor.scale));
+        log::info(format!("island on {} ({}x{} px, scale {} × {})", self.monitor.device_name, w, h, self.monitor.scale, self.scale));
+    }
+
+    /// Physical pixels per island unit.
+    fn px_per_unit(&self) -> f64 {
+        self.monitor.scale * self.scale
     }
 
     /// Fullscreen app on our monitor → hide; a window reaching under the island → tuck.
@@ -196,14 +302,16 @@ impl Island {
                 }
             }
         }
-        let scale = self.monitor.scale;
-        let tucked = self.tuck_over_windows && foreground::is_under_island(self.hwnd, self.monitor.bounds, (tuck_probe_half_width() * scale) as i32, (TUCK_PROBE_H * scale) as i32);
+        // the gap stays TOP_GAP DIP, the compact below it grows with the island
+        let (unit, dip) = (self.px_per_unit(), self.monitor.scale);
+        let probe_h = (TOP_GAP + (TUCK_PROBE_H - TOP_GAP) * self.scale) * dip;
+        let tucked = self.tuck_over_windows && foreground::is_under_island(self.hwnd, self.monitor.bounds, (tuck_probe_half_width() * unit) as i32, probe_h as i32);
         self.stage.set_tucked(tucked);
     }
 
     fn schedule(&mut self) {
         let period = if self.stage.animating(Instant::now()) {
-            15
+            1
         } else if self.wants_frames {
             33
         } else {
@@ -215,9 +323,13 @@ impl Island {
         if self.period == 0 {
             self.last_frame = Instant::now();
         }
+        if self.period == 1 && cfg!(debug_assertions) {
+            self.frames.report();
+        }
         self.period = period;
+        self.pacer.run(period == 1);
         unsafe {
-            if period == 0 {
+            if period <= 1 {
                 _ = KillTimer(Some(self.hwnd), FRAME_TIMER);
             } else {
                 SetTimer(Some(self.hwnd), FRAME_TIMER, period, None);
@@ -257,9 +369,9 @@ impl Island {
     }
 
     fn recreate_device(&mut self) {
-        let (_, _, w, h) = placement(&self.monitor);
+        let (_, _, w, h) = placement(&self.monitor, self.scale);
         self.gfx = None;
-        self.gfx = Gfx::new(self.hwnd, w as u32, h as u32, self.monitor.scale).ok();
+        self.gfx = Gfx::new(self.hwnd, w as u32, h as u32, self.px_per_unit()).ok();
         self.dirty = true;
     }
 
@@ -271,10 +383,15 @@ impl Island {
         any
     }
 
-    fn on_frame(&mut self, reg: &mut Registry) {
+    /// `at`: when the compositor frame went by (vsync) or now (feature timer). Springs advance by whole frames,
+    /// so the motion is even even when the message comes a little late.
+    fn on_frame(&mut self, reg: &mut Registry, at: Instant) {
         let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f64().min(1.0 / 30.0);
-        self.last_frame = now;
+        let dt = at.saturating_duration_since(self.last_frame).as_secs_f64().min(1.0 / 30.0);
+        self.last_frame = at.max(self.last_frame);
+        if self.period == 1 && cfg!(debug_assertions) {
+            self.frames.frame(at);
+        }
         let moving = self.stage.step(dt, now);
         self.wants_frames = Self::tick_features(reg, now);
         self.draw(reg);
@@ -289,7 +406,7 @@ impl Island {
     fn cursor_dip(&self) -> Option<(f64, f64)> {
         let mut p = POINT::default();
         unsafe { GetCursorPos(&mut p) }.ok()?;
-        let s = self.monitor.scale;
+        let s = self.px_per_unit();
         Some(((p.x - self.origin_px.0) as f64 / s, (p.y - self.origin_px.1) as f64 / s))
     }
 
@@ -495,11 +612,11 @@ impl Island {
 
     /// The window messages the island handles; None = default processing.
     pub fn handle(&mut self, msg: u32, w: WPARAM, l: LPARAM, reg: &mut Registry, ctx: &FeatureCtx) -> Option<LRESULT> {
-        let s = self.monitor.scale;
+        let s = self.px_per_unit();
         let xy = || ((l.0 & 0xFFFF) as i16 as f64 / s, (l.0 >> 16 & 0xFFFF) as i16 as f64 / s);
         match msg {
             WM_TIMER => match w.0 {
-                FRAME_TIMER => self.on_frame(reg),
+                FRAME_TIMER => self.on_frame(reg, Instant::now()),
                 CURSOR_TIMER => self.on_cursor(reg, ctx),
                 FULLSCREEN_POLL => self.evaluate_fullscreen(),
                 LOCATION_DEBOUNCE => {
@@ -508,6 +625,12 @@ impl Island {
                 }
                 _ => return None,
             },
+            WM_VSYNC => {
+                let at = self.pacer.take();
+                if self.period == 1 {
+                    self.on_frame(reg, at);
+                }
+            }
             WM_FOREGROUND => {
                 if let Some(watcher) = &mut self.watcher {
                     watcher.follow(HWND(w.0 as *mut _));
@@ -574,9 +697,10 @@ impl Island {
 }
 
 /// Window rectangle in physical pixels: top edge at the monitor top (the shape floats `TOP_GAP` lower), centered,
-/// `WINDOW_W × WINDOW_H` DIP at the monitor's scale.
-fn placement(m: &MonitorInfo) -> (i32, i32, i32, i32) {
-    let (w, h) = ((WINDOW_W * m.scale).round() as i32, (WINDOW_H * m.scale).round() as i32);
+/// `layout::window(scale)` DIP at the monitor's scale.
+fn placement(m: &MonitorInfo, scale: f64) -> (i32, i32, i32, i32) {
+    let (w, h) = layout::window(scale);
+    let (w, h) = ((w * m.scale).round() as i32, (h * m.scale).round() as i32);
     let b = m.bounds;
     (b.left + (b.right - b.left - w) / 2, b.top, w, h)
 }

@@ -1,14 +1,15 @@
 //! What the island window shows, without the window (C# `IslandWindow` minus Win32): springs for the shape, the gap,
-//! the bubble and the alert; hover dwell; the content layers with the swap at 40 % of the shape's path; tabs, bubble,
+//! the bubble and the alert; hover dwell; the content layers with the swap at 40 % of the morph; tabs, bubble,
 //! privacy dots. `ui::window` feeds it input and frames; `--shot` settles it and paints once. UI thread only.
+//! Coordinates are island units (`island::layout`): the window renders a unit as `islandScale` DIP.
 
-use super::render::{scale_about, Draw, Font, Point, Rect};
+use super::render::{scale_about, Draw, Font, Point, Rect, Recorded};
 use super::widgets::{BLACK, BUTTON_FILL, GREEN, ORANGE, SECONDARY, WHITE};
 use crate::app::settings::IdleStyle;
 use crate::features::{guard, Area, FeatureCtx, Registry};
 use crate::island::dots;
-use crate::island::layout::{compact, IslandSize, BUBBLE_GAP, HOVER_MARGIN, IDLE_PILL, TOP_GAP, WINDOW_W};
-use crate::island::motion::{HoverDwell, Spring};
+use crate::island::layout::{self, compact, IslandSize, BUBBLE_GAP, HOVER_MARGIN, IDLE_PILL, TOP_GAP, WINDOW_W};
+use crate::island::motion::{Feel, HoverDwell, Spring};
 use crate::island::peek::PeekRequest;
 use crate::island::presenter::{compute, IslandVisual, PresenterInput};
 use crate::island::shape;
@@ -21,13 +22,14 @@ pub const TAB_STRIP_H: f64 = 30.0;
 pub const CENTER_X: f64 = WINDOW_W / 2.0;
 /// How far down from the monitor top a foreground window counts as under the island: the gap plus the compact height.
 pub const TUCK_PROBE_H: f64 = TOP_GAP + 36.0;
-/// Content changes after 40 % of the shape's path.
+/// Content changes at 40 % of the morph (the shape's path, same spring).
 const SWAP_AT: f64 = 0.4;
+/// The leaving content is gone by 45 % of the morph; the arriving one fades in over the rest.
+const LEAVE_END: f64 = 0.45;
+/// Blur (DIP) of content at the far end of its fade.
+const BLUR: f64 = 6.0;
 /// A hotkey- or click-opened panel ignores the cursor for a moment.
 const FORCE_GRACE: Duration = Duration::from_millis(1500);
-const FADE_OUT: f64 = 0.12;
-const FADE_IN_DELAY: f64 = 0.06;
-const FADE_IN: f64 = 0.22;
 /// The alert: the swell kicks in as the shape arrives at the peek; the glow pulses twice (0→0.9→0, 420 ms each way).
 const ALERT_BEGIN: f64 = 0.3;
 const GLOW_HALF: f64 = 0.42;
@@ -63,8 +65,26 @@ struct Layer {
     visual: IslandVisual,
     pages: Vec<Kind>,
     peek: Option<PeekRequest>,
-    /// Fade-in start (current) or fade-out start (old).
-    since: Instant,
+}
+
+/// How a content layer looks mid-transition.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Look {
+    alpha: f64,
+    scale: f64,
+    blur: f64,
+}
+
+/// The layer that comes in: from 40 % of the morph, out of a blur, growing from 94 %.
+fn arriving(m: f64) -> Look {
+    let t = ((m - SWAP_AT) / (1.0 - SWAP_AT)).clamp(0.0, 1.0);
+    Look { alpha: ease_out(t), scale: 0.94 + 0.06 * t, blur: BLUR * (1.0 - t) }
+}
+
+/// The layer that goes: from `from` (its opacity when the morph began) to nothing by 45 %, blurring and shrinking.
+fn leaving(m: f64, from: f64) -> Look {
+    let t = (m / LEAVE_END).clamp(0.0, 1.0);
+    Look { alpha: from * (1.0 - t), scale: 1.0 - 0.04 * t, blur: BLUR * t }
 }
 
 /// What the hub says, read once per recompute.
@@ -104,7 +124,12 @@ pub struct Stage {
     current: Option<Layer>,
     old: Option<Layer>,
     pending: Option<Layer>,
-    swap_from: (f64, f64),
+    /// Content transition 0 → 1, tuned like the shape: the fades and the swap ride the shape's own curve.
+    morph: Spring,
+    /// Opacity of the leaving layer when its transition began (it may not have finished arriving).
+    leave_from: f64,
+    /// `islandScale`: only the gap depends on it here (it stays `TOP_GAP` DIP on screen).
+    scale: f64,
     hub_changes: u64,
     tabs: Vec<(Kind, Rect)>,
     /// The tab under the cursor (hover fill).
@@ -114,13 +139,13 @@ pub struct Stage {
 
 impl Stage {
     pub fn new(reduced: bool) -> Self {
-        let s = |v: f64| Spring::new(v, 0.42, 0.78);
+        let s = |v: f64| Spring::with(v, Feel::smooth().pick(reduced));
         Self {
             w: s(IDLE_PILL.w),
             h: s(IDLE_PILL.h),
             r: s(IDLE_PILL.r),
             bubble_x: s(CENTER_X),
-            bubble_scale: Spring::new(0.0, 0.45, 0.68),
+            bubble_scale: Spring::with(0.0, Feel::gentle().pick(reduced)),
             shadow: Spring::new(0.0, 0.3, 1.0),
             gap: s(TOP_GAP),
             alert: Spring::new(1.0, 0.32, 0.35),
@@ -144,7 +169,9 @@ impl Stage {
             current: None,
             old: None,
             pending: None,
-            swap_from: (0.0, 0.0),
+            morph: Spring::with(1.0, Feel::smooth().pick(reduced)),
+            leave_from: 1.0,
+            scale: 1.0,
             hub_changes: u64::MAX,
             tabs: Vec::new(),
             hot_tab: None,
@@ -249,6 +276,11 @@ impl Stage {
 
     pub fn set_tucked(&mut self, tucked: bool) -> bool {
         std::mem::replace(&mut self.tucked, tucked) != tucked
+    }
+
+    /// `islandScale` (already clamped); the caller re-runs the layout.
+    pub fn set_scale(&mut self, k: f64) -> bool {
+        std::mem::replace(&mut self.scale, k) != k
     }
 
     pub fn set_idle_style(&mut self, style: IdleStyle) -> bool {
@@ -393,7 +425,7 @@ impl Stage {
     }
 
     /// Re-runs the presenter and retargets everything. True if the target visual changed.
-    pub fn recompute(&mut self, reg: &mut Registry, ctx: &FeatureCtx, keep_tune: bool, now: Instant) -> bool {
+    pub fn recompute(&mut self, reg: &mut Registry, ctx: &FeatureCtx, keep_tune: bool, _now: Instant) -> bool {
         let hub = Self::hub_view(ctx);
         let mut pages: Vec<Kind> = reg.tabs().into_iter().map(|t| t.0).collect();
         let page = (!pages.is_empty()).then(|| {
@@ -427,26 +459,26 @@ impl Stage {
         self.reserve = dots::reserve(self.mic, self.cam, v.mode);
         let v = dots::widen(v, self.reserve);
         let changed = self.visual != Some(v);
-        self.apply(v, pages, hub.peek, keep_tune, now);
+        self.apply(v, pages, hub.peek, keep_tune);
         changed
     }
 
-    fn apply(&mut self, v: IslandVisual, pages: Vec<Kind>, peek: Option<PeekRequest>, keep_tune: bool, now: Instant) {
+    fn apply(&mut self, v: IslandVisual, pages: Vec<Kind>, peek: Option<PeekRequest>, keep_tune: bool) {
         let prev = self.visual.replace(v);
         // the feel changes with the mode (or by intro) and holds until the transition is over
         if !keep_tune && prev.map(|p| p.mode) != Some(v.mode) {
             let expanding = v.mode == IslandMode::Expanded && prev.map(|p| p.mode) != Some(IslandMode::Expanded);
             let collapsing = (prev.map(|p| p.mode) == Some(IslandMode::Expanded) && v.mode != IslandMode::Expanded) || v.mode == IslandMode::Hidden;
-            let (response, damping) = if expanding {
-                (0.38, 0.72)
+            let feel = if expanding {
+                Feel::gentle()
             } else if collapsing {
-                (0.34, 0.86)
+                Feel::snappy()
             } else {
-                (0.42, 0.78)
+                Feel::smooth()
             };
-            let damping = if self.reduced { 1.0 } else { damping };
-            for s in [&mut self.w, &mut self.h, &mut self.r, &mut self.bubble_x] {
-                s.retune(response, damping);
+            // one family: size, corners, the gap and the bubble's travel move on the same curve
+            for s in [&mut self.w, &mut self.h, &mut self.r, &mut self.gap, &mut self.bubble_x] {
+                s.tune(feel.pick(self.reduced));
             }
         }
         self.w.target = v.size.w;
@@ -454,7 +486,7 @@ impl Stage {
         self.r.target = v.size.r;
         self.shadow.target = if v.mode == IslandMode::Expanded { 1.0 } else { 0.0 };
         // the tucked sliver hugs the edge, clear of browser tabs
-        self.gap.target = if self.tucked && v.mode == IslandMode::Idle { 0.0 } else { TOP_GAP };
+        self.gap.target = if self.tucked && v.mode == IslandMode::Idle { 0.0 } else { layout::gap(self.scale) };
         let snap = prev.is_none() && !keep_tune;
         if snap {
             self.w.snap(v.size.w);
@@ -463,7 +495,7 @@ impl Stage {
             self.gap.snap(self.gap.target);
         }
         self.update_bubble(v);
-        self.update_content(v, pages, peek, snap, now);
+        self.update_content(v, pages, peek, snap);
     }
 
     fn update_bubble(&mut self, v: IslandVisual) {
@@ -484,6 +516,9 @@ impl Stage {
             self.bubble_kind = None;
             self.bubble_x.target = CENTER_X.max(right - 18.0); // merge back into the island
             self.bubble_scale.target = 0.0;
+            if self.bubble_scale.value < 0.02 {
+                self.bubble_x.snap(self.bubble_x.target); // nothing to see: no frames for it
+            }
         }
     }
 
@@ -496,11 +531,16 @@ impl Stage {
         }
     }
 
-    fn update_content(&mut self, v: IslandVisual, pages: Vec<Kind>, peek: Option<PeekRequest>, snap: bool, now: Instant) {
+    fn update_content(&mut self, v: IslandVisual, pages: Vec<Kind>, peek: Option<PeekRequest>, snap: bool) {
         let key = Self::key_for(&v, peek.as_ref());
         let peek = peek.filter(|_| v.mode == IslandMode::Peek);
         if key == self.current.as_ref().map_or("", |c| c.key.as_str()) {
-            self.pending = None; // came back before the swap: keep what's shown
+            if self.pending.take().is_some() {
+                // came back before the swap: what's shown fades back in from where it got to
+                let alpha = leaving(self.morph.value, self.leave_from).alpha;
+                self.morph.snap(SWAP_AT + (1.0 - SWAP_AT) * (1.0 - (1.0 - alpha).cbrt()));
+                self.morph.target = 1.0;
+            }
             if let Some(c) = &mut self.current {
                 // a feature's size changed, a page appeared, the same peek key got a new payload: same layer, new data
                 c.visual = v;
@@ -518,33 +558,25 @@ impl Stage {
             p.peek = peek;
             return;
         }
-        self.pending = Some(Layer { key, visual: v, pages, peek, since: now });
-        self.swap_from = (self.w.value, self.h.value);
+        let begins = self.pending.is_none(); // else the leaving layer keeps going, only the next one changed
+        self.pending = Some(Layer { key, visual: v, pages, peek });
         if snap {
-            self.swap(false, now);
+            self.swap(false);
+            self.morph.snap(1.0);
+        } else if begins {
+            self.leave_from = arriving(self.morph.value).alpha;
+            self.old = None;
+            let (response, damping) = self.w.feel();
+            self.morph.retune(response, damping);
+            self.morph.snap(0.0);
+            self.morph.target = 1.0;
         }
     }
 
-    fn swap(&mut self, animate: bool, now: Instant) {
-        let Some(mut next) = self.pending.take() else { return };
-        self.old = self.current.take().filter(|_| animate).map(|mut o| {
-            o.since = now;
-            o
-        });
-        next.since = if animate { now } else { now - Duration::from_secs(1) };
+    fn swap(&mut self, animate: bool) {
+        let Some(next) = self.pending.take() else { return };
+        self.old = self.current.take().filter(|_| animate);
         self.current = (!next.key.is_empty()).then_some(next);
-    }
-
-    fn progress(&self) -> f64 {
-        let (dw, dh) = ((self.swap_from.0 - self.w.target).abs(), (self.swap_from.1 - self.h.target).abs());
-        if dw < 1.0 && dh < 1.0 {
-            return 1.0;
-        }
-        if dh >= dw {
-            1.0 - (self.h.value - self.h.target).abs() / dh
-        } else {
-            1.0 - (self.w.value - self.w.target).abs() / dw
-        }
     }
 
     // ───────────────────────────── frames ─────────────────────────────
@@ -552,7 +584,7 @@ impl Stage {
     /// Advances everything by `dt` seconds. True while anything still moves (keep the frames coming).
     pub fn step(&mut self, dt: f64, now: Instant) -> bool {
         let mut moving = false;
-        for s in [&mut self.w, &mut self.h, &mut self.r, &mut self.bubble_x, &mut self.bubble_scale, &mut self.shadow, &mut self.gap, &mut self.alert] {
+        for s in [&mut self.w, &mut self.h, &mut self.r, &mut self.bubble_x, &mut self.bubble_scale, &mut self.shadow, &mut self.gap, &mut self.alert, &mut self.morph] {
             moving |= s.step(dt);
         }
         if self.kick_at.is_some_and(|t| now >= t) {
@@ -560,8 +592,11 @@ impl Stage {
             self.alert.kick(1.17);
             moving = true;
         }
-        if self.pending.is_some() && self.progress() >= SWAP_AT {
-            self.swap(true, now);
+        if self.pending.is_some() && (self.morph.value >= SWAP_AT || self.morph.at_rest()) {
+            self.swap(true);
+        }
+        if self.old.is_some() && (self.morph.value >= LEAVE_END || self.morph.at_rest()) {
+            self.old = None;
         }
         if self.bubble_scale.value < 0.02 && self.bubble_scale.target == 0.0 {
             self.bubble_icon = None;
@@ -569,16 +604,25 @@ impl Stage {
         moving | self.animating(now)
     }
 
-    /// Something is still in flight: springs, a pending swap, content fades, the alert.
+    /// Something is still in flight: springs (the content morph too), a pending swap, the alert.
     pub fn animating(&self, now: Instant) -> bool {
-        let springs = [&self.w, &self.h, &self.r, &self.bubble_x, &self.bubble_scale, &self.shadow, &self.gap, &self.alert];
-        let since = |l: &Option<Layer>, secs: f64| l.as_ref().is_some_and(|l| (now - l.since).as_secs_f64() < secs);
-        springs.iter().any(|s| !s.at_rest())
-            || self.pending.is_some()
-            || self.kick_at.is_some()
-            || since(&self.old, FADE_OUT)
-            || since(&self.current, FADE_IN_DELAY + FADE_IN)
-            || self.glow_since.is_some_and(|t| (now - t).as_secs_f64() < GLOW_END)
+        let springs = [&self.w, &self.h, &self.r, &self.bubble_x, &self.bubble_scale, &self.shadow, &self.gap, &self.alert, &self.morph];
+        springs.iter().any(|s| !s.at_rest()) || self.pending.is_some() || self.old.is_some() || self.kick_at.is_some() || self.glow_since.is_some_and(|t| (now - t).as_secs_f64() < GLOW_END)
+    }
+
+    /// The content layers on screen with their look, leaving one first.
+    fn layers(&self) -> Vec<(Layer, Look, bool)> {
+        let m = self.morph.value;
+        let mut out = Vec::new();
+        if let Some(old) = &self.old {
+            out.push((old.clone(), leaving(m, self.leave_from), false));
+        }
+        if let Some(cur) = &self.current {
+            let look = if self.pending.is_some() { leaving(m, self.leave_from) } else { arriving(m) };
+            out.push((cur.clone(), look, true));
+        }
+        out.retain(|l| l.1.alpha > 0.005);
+        out
     }
 
     fn glow(&self, now: Instant) -> f64 {
@@ -615,17 +659,22 @@ impl Stage {
             } else if self.shadow.value > 0.01 {
                 d.glow(Rect { y: rect.y + 8.0, ..rect }, c.r, 24.0, (0.0, 0.0, 0.0, 0.35 * self.shadow.value.min(1.0) as f32));
             }
+            // blurred layers are recorded first: the target can't change under the rounded clip
+            let layers = self.layers();
+            let recorded: Vec<Option<Recorded>> = layers
+                .iter()
+                .map(|(l, look, current)| (look.blur > 0.3).then(|| d.record(|d| self.draw_layer(d, l, look.alpha as f32, look.scale, alert, reg, *current))).flatten())
+                .collect();
+            d.set_base(alert);
+            d.set_origin(0.0, 0.0);
+            d.alpha = 1.0;
             d.round(rect, c.r, BLACK);
             d.clip_round(rect, c.r, 1.0, |d| {
-                if let Some(old) = self.old.clone() {
-                    let t = ((now - old.since).as_secs_f64() / FADE_OUT).clamp(0.0, 1.0);
-                    let e = ease_out(t);
-                    self.draw_layer(d, &old, (1.0 - e) as f32, 1.0 - 0.04 * e, alert, reg, false);
-                }
-                if let Some(cur) = self.current.clone() {
-                    let t = (((now - cur.since).as_secs_f64() - FADE_IN_DELAY) / FADE_IN).clamp(0.0, 1.0);
-                    let e = ease_out(t);
-                    self.draw_layer(d, &cur, e as f32, 0.92 + 0.08 * e, alert, reg, true);
+                for ((l, look, current), rec) in layers.iter().zip(&recorded) {
+                    match rec {
+                        Some(rec) => d.draw_blurred(rec, look.blur),
+                        None => self.draw_layer(d, l, look.alpha as f32, look.scale, alert, reg, *current),
+                    }
                 }
             });
         }
@@ -802,7 +851,7 @@ mod tests {
         s.expand_to(Kind::Agents, now);
         s.recompute(&mut reg, &ctx, false, now);
         s.sync(&mut reg, &ctx, false, now);
-        assert!((s.h.feel().1 - 0.72).abs() < 1e-9, "the expand feel holds too: {}", s.h.feel().1);
+        assert!((s.h.feel().1 - Feel::gentle().damping).abs() < 1e-9, "the expand feel holds too: {}", s.h.feel().1);
     }
 
     #[test]
@@ -924,5 +973,49 @@ mod tests {
             s.on_cursor(380.0, 10.0, &mut reg, &ctx, now);
         }
         assert!(!s.is_hovering(), "the cursor never left");
+    }
+
+    #[test]
+    fn content_fades_out_blurred_then_the_new_one_fades_in_without_a_jump() {
+        let (mut s, mut reg, ctx, _tmp) = setup("fade");
+        let mut now = Instant::now();
+        ctx.hub().set_presence(Kind::Media, 60);
+        s.sync(&mut reg, &ctx, false, now);
+        assert_eq!(s.layers().iter().map(|l| l.1).collect::<Vec<_>>(), [Look { alpha: 1.0, scale: 1.0, blur: 0.0 }], "the compact at rest is sharp");
+        s.expand_to(Kind::Media, now);
+        s.recompute(&mut reg, &ctx, false, now);
+        let (mut last_old, mut last_new, mut blurred_both) = (1.0, 0.0, (false, false));
+        for _ in 0..120 {
+            now += Duration::from_millis(16);
+            s.step(1.0 / 60.0, now);
+            for (l, look, _) in s.layers() {
+                if l.key.starts_with("c:") {
+                    assert!(look.alpha <= last_old + 1e-9 && last_old - look.alpha < 0.4, "the compact only fades out, smoothly: {last_old} → {}", look.alpha);
+                    last_old = look.alpha;
+                    blurred_both.0 |= look.blur > 1.0 && look.scale < 1.0;
+                } else {
+                    assert!(look.alpha + 1e-9 >= last_new && look.alpha - last_new < 0.4, "the page only fades in, smoothly: {last_new} → {}", look.alpha);
+                    assert!(last_new > 0.0 || look.alpha < 0.3, "the page starts faint, not at once: {}", look.alpha);
+                    last_new = look.alpha;
+                    blurred_both.1 |= look.blur > 1.0 && look.scale < 1.0;
+                }
+            }
+        }
+        assert_eq!(blurred_both, (true, true), "both blur and scale on their way");
+        let end: Vec<Look> = s.layers().iter().map(|l| l.1).collect();
+        assert_eq!(end, [Look { alpha: 1.0, scale: 1.0, blur: 0.0 }], "the page ends sharp and alone");
+        assert!(!s.animating(now), "and nothing is left to draw");
+    }
+
+    #[test]
+    fn the_gap_stays_8_dip_at_any_island_size() {
+        for k in [0.85, 1.2] {
+            let (mut s, mut reg, ctx, _tmp) = setup("scale");
+            let mut now = Instant::now();
+            s.set_scale(k);
+            s.sync(&mut reg, &ctx, false, now);
+            settle(&mut s, &mut now);
+            assert!((s.gap() * k - 8.0).abs() < 0.02, "{k}: {} units", s.gap());
+        }
     }
 }

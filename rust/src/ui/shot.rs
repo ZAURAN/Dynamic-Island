@@ -1,5 +1,7 @@
 //! `--shot <file.png> <scene>`: the island of a demo scene rendered off screen (software rasterizer) into a PNG, the
 //! way the C# `DemoTourTests` render theirs: 2× scale, backdrop #5B6B8C, the middle 640 DIP of the window.
+//! `<scene>@<k>` renders at island size `k` (`islandScale`); `<scene>~<ms>,<ms>,…` settles the scene, opens the
+//! panel the way a hover does and renders those moments of the transition, stacked top to bottom.
 
 use super::render::{error, render_to_bitmap, Rgba};
 use super::stage::Stage;
@@ -9,7 +11,8 @@ use crate::app::settings::{AppSettings, SettingsStore};
 use crate::app::ui_thread::Poster;
 use crate::demo;
 use crate::features::{FeatureCtx, Registry};
-use crate::island::layout::{WINDOW_H, WINDOW_W};
+use crate::island::layout;
+use crate::island::Kind;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -28,7 +31,16 @@ pub fn run(path: &Path, scene: &str) -> i32 {
     }
 }
 
-fn shot(path: &Path, scene: &str) -> windows::core::Result<()> {
+/// `scene[@k][~ms,…]` → (scene, island scale, moments of the opening).
+fn parse(spec: &str) -> (&str, f64, Vec<u32>) {
+    let (rest, times) = spec.split_once('~').unwrap_or((spec, ""));
+    let (scene, k) = rest.split_once('@').unwrap_or((rest, "1"));
+    let times = times.split(',').filter_map(|t| t.trim().parse().ok()).collect();
+    (scene, layout::clamp_scale(k.parse().unwrap_or(1.0)), times)
+}
+
+fn shot(path: &Path, spec: &str) -> windows::core::Result<()> {
+    let (scene, k, times) = parse(spec);
     let dir = std::env::temp_dir().join(format!("DynamicIsland-shot-{}", std::process::id()));
     let paths = AppPaths::new(Some(&dir), Some(&dir.join("claude.json")), Some(&dir.join("codex")));
     let mut settings = AppSettings::default();
@@ -42,6 +54,7 @@ fn shot(path: &Path, scene: &str) -> windows::core::Result<()> {
     // the first layout snaps; then let springs, the content swap and the fades finish
     let mut stage = Stage::new(false);
     stage.set_idle_style(settings.idle_style);
+    stage.set_scale(k);
     let mut now = Instant::now();
     stage.sync(&mut reg, &ctx, false, now);
     ctx.set_visual(stage.visual());
@@ -52,11 +65,43 @@ fn shot(path: &Path, scene: &str) -> windows::core::Result<()> {
         }
     }
 
-    let (w, h) = ((WINDOW_W * SCALE).round() as u32, (WINDOW_H * SCALE).round() as u32);
-    let pixels = render_to_bitmap(w, h, SCALE, |p| p.frame(BACKDROP, 0.7, |d| stage.paint(d, &mut reg, now)))?;
-    let (x0, cw) = (((WINDOW_W - SHOWN_W) / 2.0 * SCALE) as usize, (SHOWN_W * SCALE) as usize);
-    let cropped: Vec<u8> = pixels.chunks_exact(w as usize * 4).flat_map(|row| row[x0 * 4..(x0 + cw) * 4].iter().copied()).collect();
-    std::fs::write(path, png(cw as u32, h, &cropped)).map_err(|e| error(e.to_string()))
+    // the window at island size k: a unit is k DIP, SCALE px per DIP; the crop is 640 DIP, wider for a large island
+    let (ww, wh) = layout::window(k);
+    let (w, h) = ((ww * SCALE).round() as u32, (wh * SCALE).round() as u32);
+    let shown = SHOWN_W * k.max(1.0);
+    let (x0, cw) = (((ww - shown) / 2.0 * SCALE).max(0.0) as usize, ((shown * SCALE) as usize).min(w as usize));
+    let render = |stage: &mut Stage, reg: &mut Registry, now: Instant| -> windows::core::Result<Vec<u8>> {
+        let pixels = render_to_bitmap(w, h, SCALE * k, |p| p.frame(BACKDROP, 0.7, |d| stage.paint(d, reg, now)))?;
+        Ok(pixels.chunks_exact(w as usize * 4).flat_map(|row| row[x0 * 4..(x0 + cw) * 4].iter().copied()).collect())
+    };
+    if times.is_empty() {
+        let image = render(&mut stage, &mut reg, now)?;
+        return std::fs::write(path, png(cw as u32, h, &image)).map_err(|e| error(e.to_string()));
+    }
+
+    // the opening, frame by frame at 60 Hz
+    let kind = stage.visual().content.unwrap_or(Kind::Media);
+    stage.expand_to(kind, now);
+    stage.recompute(&mut reg, &ctx, false, now);
+    let (mut frames, mut at) = (Vec::new(), 0u32);
+    for t in times {
+        while at + 16 <= t {
+            at += 16;
+            now += Duration::from_millis(16);
+            stage.step(0.016, now);
+        }
+        frames.push(render(&mut stage, &mut reg, now)?);
+    }
+    // stacked, each cut below the lowest island pixel of any frame, a dark line between
+    let row = cw * 4;
+    let bottom = frames.iter().flat_map(|f| f.chunks_exact(row).enumerate().filter(|(_, r)| r.chunks_exact(4).any(|p| p[0] != r[0] || p[1] != r[1] || p[2] != r[2])).map(|(y, _)| y)).max().unwrap_or(0);
+    let rows = (bottom + 16).min(h as usize);
+    let mut strip = Vec::new();
+    for f in &frames {
+        strip.extend_from_slice(&f[..rows * row]);
+        strip.extend(std::iter::repeat_n([0x20, 0x20, 0x20, 0xFF], cw * 4).flatten());
+    }
+    std::fs::write(path, png(cw as u32, (strip.len() / row) as u32, &strip)).map_err(|e| error(e.to_string()))
 }
 
 fn crc32(chunks: &[&[u8]]) -> u32 {
@@ -120,6 +165,14 @@ pub fn png(w: u32, h: u32, bgra: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scene_spec_takes_a_scale_and_moments() {
+        assert_eq!(parse("media"), ("media", 1.0, vec![]));
+        assert_eq!(parse("media-expanded@1.2"), ("media-expanded", 1.2, vec![]));
+        assert_eq!(parse("media@0.85~0,50,100"), ("media", 0.85, vec![0, 50, 100]));
+        assert_eq!(parse("media@9"), ("media", 1.4, vec![]));
+    }
 
     #[test]
     fn png_has_the_signature_and_valid_crcs() {

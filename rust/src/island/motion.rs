@@ -3,6 +3,45 @@
 use std::f64::consts::PI;
 use std::time::{Duration, Instant};
 
+/// A spring's feel in SwiftUI terms: `response` is the undamped period (s), `damping` is ζ.
+/// The presets stay at or under 3 % overshoot: the island arrives softly, it never wobbles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Feel {
+    pub response: f64,
+    pub damping: f64,
+}
+
+impl Feel {
+    /// Quick and firm: collapsing, hiding, the bubble merging back.
+    pub const fn snappy() -> Self {
+        Self { response: 0.32, damping: 0.86 }
+    }
+
+    /// The everyday morph: idle ↔ compact ↔ peek, the gap, content changes.
+    pub const fn smooth() -> Self {
+        Self { response: 0.42, damping: 0.8 }
+    }
+
+    /// The expanding panel and the bubble's droplet: soft, a touch of jelly on arrival.
+    pub const fn gentle() -> Self {
+        Self { response: 0.5, damping: 0.76 }
+    }
+
+    /// Windows «animation effects» off: critically damped and shorter — nothing overshoots.
+    pub fn reduced(self) -> Self {
+        Self { response: self.response * 0.6, damping: 1.0 }
+    }
+
+    /// `self`, or its reduced form.
+    pub fn pick(self, reduced: bool) -> Self {
+        if reduced {
+            self.reduced()
+        } else {
+            self
+        }
+    }
+}
+
 /// Damped spring in SwiftUI terms: `response` is the undamped period (s), `damping` is ζ. Retargeting keeps velocity.
 #[derive(Clone, Copy, Debug)]
 pub struct Spring {
@@ -21,6 +60,15 @@ impl Spring {
         let mut s = Self { value, velocity: 0.0, target: value, stiffness: 0.0, damping: 0.0 };
         s.retune(response, damping);
         s
+    }
+
+    pub fn with(value: f64, feel: Feel) -> Self {
+        Self::new(value, feel.response, feel.damping)
+    }
+
+    /// Changes the feel to a preset; keeps value and velocity.
+    pub fn tune(&mut self, feel: Feel) {
+        self.retune(feel.response, feel.damping);
     }
 
     /// Changes the feel; keeps value and velocity.
@@ -237,6 +285,45 @@ mod tests {
         run(&mut s, 3.0, |v| max = max.max(v));
         assert!(max > 1.03 && max <= 1.041, "swelled to {max}");
         assert!(s.at_rest() && s.value == 1.0);
+    }
+
+    /// Steps 0 → 1 at 240 Hz for 2 s: (peak, settling time to within 1 % for good).
+    fn measure(feel: Feel) -> (f64, f64) {
+        let mut s = Spring::with(0.0, feel);
+        s.target = 1.0;
+        let (dt, mut peak, mut settled) = (1.0 / 240.0, 0.0f64, 0.0);
+        for i in 1..=480 {
+            s.step(dt);
+            peak = peak.max(s.value);
+            if (s.value - 1.0).abs() > 0.01 {
+                settled = i as f64 * dt;
+            }
+        }
+        (peak, settled)
+    }
+
+    #[test]
+    fn presets_overshoot_at_most_3_percent_and_settle_in_order() {
+        let mut last = 0.0;
+        for (name, feel, max_settle) in [("snappy", Feel::snappy(), 0.35), ("smooth", Feel::smooth(), 0.5), ("gentle", Feel::gentle(), 0.65)] {
+            let (peak, settle) = measure(feel);
+            // ζ → overshoot exp(−ζπ/√(1−ζ²)): 0.75 → 2.8 %, 0.72 → 3.9 %
+            assert!(peak > 1.0 && peak <= 1.03, "{name}: peak {peak:.4}");
+            assert!(settle <= max_settle, "{name}: settles in {settle:.3} s");
+            assert!(settle > last, "{name} is slower than the one before: {settle:.3} vs {last:.3}");
+            last = settle;
+        }
+    }
+
+    #[test]
+    fn reduced_motion_never_overshoots_and_is_no_slower() {
+        for feel in [Feel::snappy(), Feel::smooth(), Feel::gentle()] {
+            let (peak, settle) = measure(feel.reduced());
+            assert!(peak <= 1.0 + 1e-9, "{feel:?}: peak {peak}");
+            assert!(settle <= measure(feel).1 + 1e-9, "{feel:?}: {settle:.3} s");
+            assert_eq!(feel.pick(true), feel.reduced());
+            assert_eq!(feel.pick(false), feel);
+        }
     }
 
     fn ms(n: u64) -> Instant {

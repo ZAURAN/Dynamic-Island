@@ -134,6 +134,10 @@ pub struct AppSettings {
     pub hook_port: i32,
     /// 32 lowercase hex chars, generated on first load if empty.
     pub hook_token: String,
+    /// «Размер острова»: 0.85 / 1.0 / 1.2, clamped to 0.75..1.4. Not a C# field (C# ignores it): written only when
+    /// not 1, so a C# file rewrites unchanged.
+    #[serde(skip_serializing_if = "is_one")]
+    pub island_scale: f64,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -158,6 +162,7 @@ impl Default for AppSettings {
             approval_timeout_sec: 60,
             hook_port: DEFAULT_PORT,
             hook_token: String::new(),
+            island_scale: 1.0,
             extra: Map::new(),
         }
     }
@@ -169,6 +174,7 @@ impl AppSettings {
     }
 
     pub fn normalize(&mut self) {
+        self.island_scale = crate::island::layout::clamp_scale(self.island_scale);
         self.approval_timeout_sec = self.approval_timeout_sec.clamp(15, 300);
         if !(1024..=65535).contains(&self.hook_port) {
             self.hook_port = DEFAULT_PORT;
@@ -185,6 +191,10 @@ impl AppSettings {
         self.hook_token = bytes.iter().map(|b| format!("{b:02x}")).collect();
         true
     }
+}
+
+fn is_one(k: &f64) -> bool {
+    *k == 1.0
 }
 
 /// Renames keys that match `defaults`' keys ignoring case to their camelCase spelling (the last one wins, as in
@@ -421,5 +431,23 @@ mod tests {
         let text = fs::read_to_string(&f).unwrap();
         assert_eq!(text.to_lowercase().matches("\"hooktoken\"").count(), 1, "one token key: {text}");
         assert!(!text.contains("HookToken") && !text.contains("IDLESTYLE") && !text.contains("\"Features\""));
+    }
+
+    #[test]
+    fn island_scale_defaults_to_one_is_clamped_and_written_only_when_set() {
+        let d = temp("scale");
+        let f = d.join("settings.json");
+        let store = SettingsStore::new(&f);
+        let mut s = store.load();
+        assert_eq!(s.island_scale, 1.0);
+        assert!(!fs::read_to_string(&f).unwrap().contains("islandScale"), "the default stays out of the C# file");
+        s.island_scale = 1.2;
+        store.save(&mut s).unwrap();
+        assert!(fs::read_to_string(&f).unwrap().contains("\"islandScale\": 1.2"));
+        assert_eq!(store.load().island_scale, 1.2);
+        fs::write(&f, "{ \"islandScale\": 3 }").unwrap();
+        assert_eq!(store.load().island_scale, 1.4);
+        fs::write(&f, "{ \"islandScale\": 0.1 }").unwrap();
+        assert_eq!(store.load().island_scale, 0.75);
     }
 }
