@@ -3,8 +3,8 @@
 
 use super::media::{shared_audio, SharedAudio};
 use super::{priority, Feature, FeatureCtx, Kind, PeekPayload, PeekRequest};
-use crate::ui::render::{Draw, Rect};
-use crate::ui::widgets::{self, BLACK, TERTIARY, WHITE};
+use crate::ui::render::{Draw, Font, Rect};
+use crate::ui::widgets::{self, BLACK, SECONDARY, TERTIARY, WHITE};
 use std::time::{Duration, Instant};
 
 const VOLUME_PEEK: Duration = Duration::from_millis(1500);
@@ -102,8 +102,15 @@ impl Feature for VolumeFeature {
         let cy = r.cy();
         Self::speaker(d, v, r.x + PEEK_PADDING, cy, 20.0);
         let x = r.x + PEEK_PADDING + 34.0;
-        let track = Rect { x, y: cy - 3.0, w: r.right() - PEEK_PADDING - 6.0 - x, h: 6.0 };
-        widgets::progress(d, track, v.0 as f64, if v.1 { TERTIARY } else { WHITE });
+        // the level in numbers, right-aligned in a box as wide as «100» so the bar never shifts while it changes
+        let slot = d.text_width("100", Font::Compact) + 2.0;
+        let right = r.right() - PEEK_PADDING;
+        let track = Rect { x, y: cy - 3.0, w: right - slot - 12.0 - x, h: 6.0 };
+        let fg = if v.1 { TERTIARY } else { WHITE };
+        widgets::progress(d, track, v.0 as f64, fg);
+        let level = format!("{}", (v.0 as f64 * 100.0).round() as i64);
+        let w = d.text_width(&level, Font::Compact) + 2.0;
+        d.text(&level, Font::Compact, Rect { x: right - w, y: cy - 10.0, w, h: 20.0 }, if v.1 { TERTIARY } else { SECONDARY });
     }
 
     fn draw_bubble(&mut self, d: &mut Draw, r: Rect) {

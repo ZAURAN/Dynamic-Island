@@ -134,7 +134,7 @@ impl Feature for OnboardingFeature {
     /// «Привет! Я Dynamic Island» with a blue badge, as the C# HUD peeks.
     fn draw_peek(&mut self, d: &mut Draw, r: Rect, _payload: &PeekPayload) {
         let cy = r.cy();
-        widgets::circle(d, r.x + 18.0, cy, 44.0, BLUE);
+        widgets::circle(d, r.x + 18.0, cy, 44.0);
         d.icon(GLYPH, 44.0 * 0.45, Rect { x: r.x + 18.0, y: cy - 22.0, w: 44.0, h: 44.0 }, BLUE);
         widgets::peek_texts(d, r.x + 74.0, r.right(), cy, "Привет! Я Dynamic Island", "Запускаюсь вместе с Windows", SECONDARY);
     }

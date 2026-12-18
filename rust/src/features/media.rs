@@ -386,7 +386,7 @@ impl MediaFeature {
 
     /// C# demo player look: three tracks with generated covers; `sessions` 1 or 2 chips.
     fn demo_snapshot(sessions: usize) -> Snapshot {
-        let art = demo_artwork((0xFF, 0x5E, 0x62), (0x7B, 0x2F, 0xF7));
+        let art = demo_artwork((0x2F, 0x70, 0xBB), (0x2F, 0x70, 0xBB)); // flat: the island draws no gradients
         let accent = dominant(&art.bgra, art.w as usize, art.h as usize);
         let all = [("Spotify.exe".to_string(), "Spotify".to_string()), ("Chrome".to_string(), "Chrome".to_string())];
         Snapshot {
@@ -488,10 +488,6 @@ impl Feature for MediaFeature {
     fn draw_page(&mut self, d: &mut Draw, r: Rect) {
         self.page = r;
         let l = page_layout(r);
-        if self.snap.track.is_some() && self.snap.artwork.is_some() {
-            let (cr, cg, cb, _) = self.accent();
-            d.glow(l.art, 18.0, 22.0, (cr, cg, cb, 0.5));
-        }
         self.artwork(d, l.art, 18.0);
         let m = &self.snap;
         let (title, subtitle) = page_texts(m.track.as_ref(), self.last_track.as_ref());

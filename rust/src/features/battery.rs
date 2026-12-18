@@ -25,7 +25,7 @@ pub struct Hud {
 pub fn hud_peek(d: &Draw, r: Rect, h: &Hud) {
     let cy = r.cy();
     let badge = Rect::new(r.x + 18.0, cy - 22.0, 44.0, 44.0);
-    widgets::circle(d, badge.x, cy, 44.0, h.accent);
+    widgets::circle(d, badge.x, cy, 44.0);
     d.icon(h.glyph, 44.0 * 0.45, badge, h.accent);
     let x = badge.right() + 12.0;
     match &h.subtitle {

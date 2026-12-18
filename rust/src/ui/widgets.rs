@@ -40,9 +40,9 @@ pub fn check(d: &Draw, x: f64, y: f64, size: f64) {
     d.line(p(10.2, 16.2), p(17.5, 8.5), w, GREEN);
 }
 
-/// A tinted circle of `size` at `x`, vertically centered on `cy`.
-pub fn circle(d: &Draw, x: f64, cy: f64, size: f64, c: Rgba) {
-    d.round(Rect { x, y: cy - size / 2.0, w: size, h: size }, size / 2.0, (c.0, c.1, c.2, 0.2));
+/// A neutral disc of `size` at `x`, vertically centered on `cy`: the icon on it carries the color, the disc never does.
+pub fn circle(d: &Draw, x: f64, cy: f64, size: f64) {
+    d.round(Rect { x, y: cy - size / 2.0, w: size, h: size }, size / 2.0, (1.0, 1.0, 1.0, 0.1));
 }
 
 /// Title over subtitle, the way peeks show them, centered on `cy`.

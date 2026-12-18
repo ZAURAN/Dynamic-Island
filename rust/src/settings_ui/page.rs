@@ -34,15 +34,15 @@ pub struct Palette {
 }
 
 pub const LIGHT: Palette = Palette {
-    window: argb(0xFF, 0xF2, 0xF2, 0xF7),
+    window: argb(0xFF, 0xF4, 0xF5, 0xF7),
     card: argb(0xFF, 0xFF, 0xFF, 0xFF),
-    text: argb(0xFF, 0, 0, 0),
-    secondary: argb(0x99, 0x3C, 0x3C, 0x43),
+    text: argb(0xFF, 0x13, 0x14, 0x16),
+    secondary: argb(0xFF, 0x5D, 0x5F, 0x60), // solid: 6.4:1 on white (the old 60 % gray was 3.4:1)
     separator: argb(0x4A, 0x3C, 0x3C, 0x43),
     fill: argb(0x1F, 0x76, 0x76, 0x80),
     thumb: argb(0xFF, 0xFF, 0xFF, 0xFF),
-    accent: argb(0xFF, 0x00, 0x7A, 0xFF),
-    danger: argb(0xFF, 0xFF, 0x3B, 0x30),
+    accent: argb(0xFF, 0x00, 0x66, 0xCC), // the product blue, darkened to 5.6:1 for words on white
+    danger: argb(0xFF, 0xC4, 0x24, 0x2A),
 };
 
 pub const DARK: Palette = Palette {
@@ -57,7 +57,6 @@ pub const DARK: Palette = Palette {
     danger: argb(0xFF, 0xFF, 0x45, 0x3A),
 };
 
-const SWITCH_ON: Rgba = argb(0xFF, 0x34, 0xC7, 0x59);
 const SWITCH_OFF: Rgba = argb(0x52, 0x78, 0x78, 0x80);
 const KNOB: Rgba = argb(0xFF, 0xFF, 0xFF, 0xFF);
 
@@ -901,7 +900,7 @@ impl Ui {
             Ctl::Toggle(on) => {
                 let t = self.anim(c.action).unwrap_or(*on as u8 as f64).clamp(0.0, 1.0);
                 d.round(r, 15.5, SWITCH_OFF);
-                d.round(r, 15.5, (SWITCH_ON.0, SWITCH_ON.1, SWITCH_ON.2, SWITCH_ON.3 * t as f32));
+                d.round(r, 15.5, (p.accent.0, p.accent.1, p.accent.2, p.accent.3 * t as f32)); // on: the product blue, the one selected state
                 let knob = Rect::new(r.x + 2.0 + t * 20.0, r.y + 2.0, 27.0, 27.0);
                 d.glow(Rect { y: knob.y + 2.0, ..knob }, 13.5, 3.0, (0.0, 0.0, 0.0, 0.25));
                 d.round(knob, 13.5, KNOB);

@@ -1,4 +1,4 @@
-//! Загрузки: «Загрузка завершена · имя» for 4 s when a finished file lands in the Downloads folder
+//! Загрузки: «Скачано · имя» for 4 s when a finished file lands in the Downloads folder
 //! (C# `DownloadsFeature`, `DownloadNames`). Watches with `ReadDirectoryChangesW` on its own thread while started.
 
 use super::battery::{draw_hud, show_hud, Hud, BLUE};
@@ -40,7 +40,7 @@ pub fn downloads_dir() -> PathBuf {
 }
 
 fn done(name: &str) -> Hud {
-    Hud { glyph: ICON, accent: BLUE, title: "Загрузка завершена".into(), subtitle: Some(name.into()) }
+    Hud { glyph: ICON, accent: BLUE, title: "Скачано".into(), subtitle: Some(name.into()) }
 }
 
 /// The watching thread; stops and joins on drop.
