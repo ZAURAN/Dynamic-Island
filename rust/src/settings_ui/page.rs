@@ -22,7 +22,14 @@ const fn argb(a: u8, r: u8, g: u8, b: u8) -> Rgba {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
+    /// The frame: the sidebar's ground around the sheet.
     pub window: Rgba,
+    /// The sheet the chosen section lies on.
+    pub sheet: Rgba,
+    /// The sheet's and the cards' 1-DIP edge.
+    pub edge: Rgba,
+    /// The chosen sidebar item.
+    pub active: Rgba,
     pub card: Rgba,
     pub text: Rgba,
     pub secondary: Rgba,
@@ -35,6 +42,9 @@ pub struct Palette {
 
 pub const LIGHT: Palette = Palette {
     window: argb(0xFF, 0xF4, 0xF5, 0xF7),
+    sheet: argb(0xFF, 0xFF, 0xFF, 0xFF),
+    edge: argb(0xFF, 0xE8, 0xEA, 0xEC),
+    active: argb(0xFF, 0xE6, 0xE8, 0xEA),
     card: argb(0xFF, 0xFF, 0xFF, 0xFF),
     text: argb(0xFF, 0x13, 0x14, 0x16),
     secondary: argb(0xFF, 0x5D, 0x5F, 0x60), // solid: 6.4:1 on white (the old 60 % gray was 3.4:1)
@@ -46,7 +56,10 @@ pub const LIGHT: Palette = Palette {
 };
 
 pub const DARK: Palette = Palette {
-    window: argb(0xFF, 0x1C, 0x1C, 0x1E),
+    window: argb(0xFF, 0x14, 0x14, 0x16),
+    sheet: argb(0xFF, 0x1C, 0x1C, 0x1E),
+    edge: argb(0xFF, 0x2E, 0x2E, 0x30),
+    active: argb(0xFF, 0x2C, 0x2C, 0x2E),
     card: argb(0xFF, 0x2C, 0x2C, 0x2E),
     text: argb(0xFF, 0xFF, 0xFF, 0xFF),
     secondary: argb(0x99, 0xEB, 0xEB, 0xF5),
@@ -328,8 +341,6 @@ pub fn apply(ctx: &FeatureCtx, i: &Inputs, action: Action, v: usize) {
 enum Style {
     /// Display 26 semibold.
     Title,
-    /// 13 semibold.
-    Header,
     /// 14, wraps.
     Label,
     /// 12, wraps.
@@ -348,8 +359,8 @@ impl Style {
     /// Base font, scale, wraps.
     fn spec(self) -> (Font, f64, bool) {
         match self {
-            Style::Title => (Font::Title, 26.0 / 17.0, false),
-            Style::Header | Style::Button => (Font::Compact, 1.0, false),
+            Style::Title => (Font::Title, 22.0 / 17.0, false),
+            Style::Button => (Font::Compact, 1.0, false),
             Style::Label => (Font::Wrapped, 14.0 / 12.0, true),
             Style::Sub => (Font::Wrapped, 1.0, true),
             Style::Note => (Font::Wrapped, 12.5 / 12.0, true),
@@ -385,11 +396,10 @@ fn draw_text(d: &mut Draw, style: Style, s: &str, r: Rect, c: Rgba) {
     scaled(d, k, r.x, r.y, |d| if wrap { d.text_wrap(s, font, inner, c) } else { d.text(s, font, inner, c) });
 }
 
-// ───────── layout (C# margins: page 20/16/20/24, card r10, row ≥ 44, separators inset 16) ─────────
+// ───────── layout: a sidebar of sections in the frame, the chosen one on a sheet (card r10, row ≥ 44) ─────────
 
 enum Item {
-    Title(Rect),
-    Header(Rect, &'static str),
+    Title(Rect, &'static str),
     Card(Rect),
     Sep(Rect),
     Text(Rect, String, Style, Role),
@@ -409,8 +419,21 @@ pub struct Page {
     pub height: f64,
 }
 
-const TITLE: &str = "Настройки";
 const SCROLLBAR_W: f64 = 10.0;
+/// The sidebar's width; the sheet starts at its edge.
+pub const SIDE: f64 = 200.0;
+/// The sheet's inset from the window's top, right and bottom edges.
+const INSET: f64 = 8.0;
+/// Padding inside the sheet.
+const PAD: f64 = 24.0;
+/// The widest the column of cards gets.
+const COLUMN_MAX: f64 = 600.0;
+const NAV_TOP: f64 = 64.0;
+const NAV_PITCH: f64 = 36.0;
+const NAV_H: f64 = 34.0;
+/// One outline icon per section, in the sections' order (Segoe Fluent Icons).
+const NAV_ICONS: [&str; 4] = ["\u{E713}", "\u{E71D}", "\u{E99A}", "\u{E765}"];
+const PRODUCT: &str = "Dynamic Island";
 const POPUP_ITEM_H: f64 = 30.0;
 
 fn ctl_size(ctl: &Ctl, m: &Measure) -> (f64, f64) {
@@ -425,17 +448,25 @@ fn ctl_size(ctl: &Ctl, m: &Measure) -> (f64, f64) {
     }
 }
 
-pub fn layout(sections: Vec<Section>, width: f64, m: &Measure) -> Page {
+/// The sheet in a `w` × `h` window.
+pub fn sheet(w: f64, h: f64) -> Rect {
+    Rect::new(SIDE, INSET, (w - SIDE - INSET).max(0.0), (h - 2.0 * INSET).max(0.0))
+}
+
+/// The sidebar item `i`.
+fn nav_rect(i: usize) -> Rect {
+    Rect::new(8.0, NAV_TOP + NAV_PITCH * i as f64, SIDE - 16.0, NAV_H)
+}
+
+/// `section` on the sheet of a window `width` wide: its name as the page's one title, then its card.
+pub fn layout(section: Section, width: f64, m: &Measure) -> Page {
     let (mut items, mut controls) = (Vec::new(), Vec::new());
-    let card_x = 20.0;
-    let card_w = (width - 40.0).max(0.0);
-    let title_h = Style::Title.height(m, TITLE, 1000.0);
-    items.push(Item::Title(Rect::new(24.0, 16.0, card_w - 4.0, title_h)));
-    let mut y = 16.0 + title_h + 14.0;
-    for section in sections {
-        let header_h = Style::Header.height(m, section.title, 1000.0);
-        items.push(Item::Header(Rect::new(card_x + 16.0, y, card_w - 16.0, header_h), section.title));
-        y += header_h + 6.0;
+    let card_x = SIDE + PAD;
+    let card_w = (width - SIDE - INSET - 2.0 * PAD).clamp(0.0, COLUMN_MAX);
+    let title_h = Style::Title.height(m, section.title, 1000.0);
+    items.push(Item::Title(Rect::new(card_x, INSET + PAD - 4.0, card_w, title_h), section.title));
+    let mut y = INSET + PAD - 4.0 + title_h + 16.0;
+    {
         let card_top = y;
         let card_at = items.len();
         items.push(Item::Card(Rect::default()));
@@ -468,9 +499,8 @@ pub fn layout(sections: Vec<Section>, width: f64, m: &Measure) -> Page {
             }
         }
         items[card_at] = Item::Card(Rect::new(card_x, card_top, card_w, y - card_top));
-        y += 22.0;
     }
-    Page { items, controls, height: y + 24.0 }
+    Page { items, controls, height: y + PAD + INSET }
 }
 
 // ───────── the interactive page ─────────
@@ -511,6 +541,9 @@ pub struct Ui {
     drag: Option<(f64, f64)>,
     anims: Vec<(Action, Spring)>,
     reduced: bool,
+    /// The chosen section; the sidebar's marker slides to it.
+    pub tab: usize,
+    tab_marker: Spring,
     /// Something changed since the last paint.
     pub dirty: bool,
 }
@@ -518,7 +551,7 @@ pub struct Ui {
 impl Ui {
     pub fn new(inputs: Inputs, light: bool, measure: Rc<Measure>, w: f64, h: f64, reduced: bool) -> Self {
         let page = Page { items: Vec::new(), controls: Vec::new(), height: 0.0 };
-        let mut ui = Self { inputs, light, measure, size: (w, h), page, scroll: Scroll::default(), focus: None, ring: false, pressed: None, popup: None, swallow: false, drag: None, anims: Vec::new(), reduced, dirty: true };
+        let mut ui = Self { inputs, light, measure, size: (w, h), page, scroll: Scroll::default(), focus: None, ring: false, pressed: None, popup: None, swallow: false, drag: None, anims: Vec::new(), reduced, tab: 0, tab_marker: Spring::new(0.0, 0.3, 0.86), dirty: true };
         ui.relayout();
         ui
     }
@@ -553,9 +586,13 @@ impl Ui {
     /// Rebuilds the rows; a scroll bar (10 DIP) takes its width off the page when it overflows, as WPF's.
     fn relayout(&mut self) {
         let (w, h) = self.size;
-        let mut page = layout(sections(&self.inputs), w, &self.measure);
+        let section = || {
+            let mut all = sections(&self.inputs);
+            all.swap_remove(self.tab.min(all.len() - 1))
+        };
+        let mut page = layout(section(), w, &self.measure);
         if page.height > h {
-            page = layout(sections(&self.inputs), w - SCROLLBAR_W, &self.measure);
+            page = layout(section(), w - SCROLLBAR_W, &self.measure);
         }
         self.scroll.set_sizes(page.height, h);
         self.page = page;
@@ -584,12 +621,41 @@ impl Ui {
     }
 
     pub fn animating(&self) -> bool {
-        self.anims.iter().any(|(_, s)| !s.at_rest())
+        !self.tab_marker.at_rest() || self.anims.iter().any(|(_, s)| !s.at_rest())
+    }
+
+    /// Opens section `i`: its controls replace the shown ones, the page starts at its top.
+    pub fn select(&mut self, i: usize) {
+        let n = sections(&self.inputs).len();
+        let i = i.min(n - 1);
+        if i == self.tab {
+            return;
+        }
+        self.tab = i;
+        self.popup = None;
+        self.focus = None;
+        self.scroll.offset = 0.0;
+        if self.reduced {
+            self.tab_marker.snap(i as f64);
+        } else {
+            self.tab_marker.target = i as f64;
+        }
+        self.relayout();
+    }
+
+    /// Ctrl+Tab / Ctrl+Shift+Tab: the next or the previous section, round.
+    pub fn cycle(&mut self, back: bool) {
+        let n = sections(&self.inputs).len();
+        self.select(if back { (self.tab + n - 1) % n } else { (self.tab + 1) % n });
+    }
+
+    fn nav_at(&self, x: f64, y: f64) -> Option<usize> {
+        (x < SIDE).then(|| (0..NAV_ICONS.len()).find(|&i| nav_rect(i).contains(x, y))).flatten()
     }
 
     /// Advances the springs; true while any still moves.
     pub fn step(&mut self, dt: f64) -> bool {
-        let mut moving = false;
+        let mut moving = self.tab_marker.step(dt);
         for (_, s) in &mut self.anims {
             moving |= s.step(dt);
         }
@@ -610,7 +676,8 @@ impl Ui {
     }
 
     fn hit(&self, x: f64, y: f64) -> Option<&Control> {
-        self.page.controls.iter().find(|c| c.enabled && self.view_rect(c).contains(x, y))
+        let sheet = sheet(self.size.0, self.size.1);
+        self.page.controls.iter().find(|c| c.enabled && sheet.contains(x, y) && self.view_rect(c).contains(x, y))
     }
 
     fn overflows(&self) -> bool {
@@ -649,7 +716,7 @@ impl Ui {
         if self.popup.is_some() {
             return self.popup_item_at(x, y).is_some();
         }
-        self.hit(x, y).is_some()
+        self.nav_at(x, y).is_some_and(|i| i != self.tab) || self.hit(x, y).is_some()
     }
 
     pub fn pointer_move(&mut self, x: f64, y: f64) {
@@ -690,6 +757,10 @@ impl Ui {
                 let page = if y < t.y { -self.size.1 } else { self.size.1 };
                 self.scroll_by(page);
             }
+            return;
+        }
+        if let Some(i) = self.nav_at(x, y) {
+            self.select(i);
             return;
         }
         self.pressed = self.hit(x, y).map(|c| c.action);
@@ -846,15 +917,48 @@ impl Ui {
 
     // ───────── painting ─────────
 
+    /// The frame's sidebar: the product's mark and name, then one row per section, the chosen one on a gray pill.
+    fn paint_sidebar(&self, d: &mut Draw, p: &Palette) {
+        // the mark: the island itself, a small dark capsule with a blue activity dot at its left
+        let mark = Rect::new(18.0, 23.0, 26.0, 9.0);
+        d.round(mark, 4.5, if self.light { p.text } else { p.active });
+        d.round(Rect::new(mark.x + 3.0, mark.y + 2.5, 4.0, 4.0), 2.0, p.accent);
+        draw_text(d, Style::Button, PRODUCT, Rect::new(mark.right() + 9.0, 17.0, SIDE - mark.right() - 20.0, 21.0), p.text);
+        let marker = Rect { y: NAV_TOP + NAV_PITCH * self.tab_marker.value, ..nav_rect(0) };
+        d.round(marker, 8.0, p.active);
+        for (i, section) in sections(&self.inputs).iter().enumerate() {
+            let r = nav_rect(i);
+            let c = if i == self.tab { p.text } else { p.secondary };
+            d.icon(NAV_ICONS[i.min(NAV_ICONS.len() - 1)], 15.0, Rect::new(r.x + 10.0, r.y, 16.0, r.h), c);
+            draw_text(d, if i == self.tab { Style::Button } else { Style::Value }, section.title, Rect::new(r.x + 36.0, r.y, r.w - 44.0, r.h), c);
+        }
+    }
+
     pub fn paint(&self, d: &mut Draw) {
         let p = self.palette();
+        self.paint_sidebar(d, p);
+        let (w, h) = self.size;
+        let sheet = sheet(w, h);
+        d.round(sheet, 12.0, p.edge);
+        d.round(Rect::new(sheet.x + 1.0, sheet.y + 1.0, sheet.w - 2.0, sheet.h - 2.0), 11.0, p.sheet);
+        d.clip(Rect::new(sheet.x + 1.0, sheet.y + 1.0, sheet.w - 2.0, sheet.h - 2.0), |d| self.paint_sheet(d, p));
+        if self.overflows() {
+            let s = p.secondary;
+            d.round(self.thumb(), 3.0, (s.0, s.1, s.2, s.3 / 2.0));
+        }
+        self.paint_popup(d, p);
+    }
+
+    fn paint_sheet(&self, d: &mut Draw, p: &Palette) {
         let dy = -self.scroll.offset;
         let at = |r: &Rect| Rect { y: r.y + dy, ..*r };
         for item in &self.page.items {
             match item {
-                Item::Title(r) => draw_text(d, Style::Title, TITLE, at(r), p.text),
-                Item::Header(r, t) => draw_text(d, Style::Header, t, at(r), p.secondary),
-                Item::Card(r) => d.round(at(r), 10.0, p.card),
+                Item::Title(r, t) => draw_text(d, Style::Title, t, at(r), p.text),
+                Item::Card(r) => {
+                    d.round(at(r), 10.0, p.edge);
+                    d.round(Rect::new(r.x + 1.0, r.y + dy + 1.0, r.w - 2.0, r.h - 2.0), 9.0, p.card);
+                }
                 Item::Sep(r) => d.round(at(r), 0.0, p.separator),
                 Item::Text(r, s, style, role) => {
                     let c = match role {
@@ -888,11 +992,6 @@ impl Ui {
                 d.stroke_round(Rect::new(r.x - k, r.y - k, r.w + 2.0 * k, r.h + 2.0 * k), radius + k, 2.0, p.accent);
             }
         }
-        if self.overflows() {
-            let s = p.secondary;
-            d.round(self.thumb(), 3.0, (s.0, s.1, s.2, s.3 / 2.0));
-        }
-        self.paint_popup(d, p);
     }
 
     fn paint_control(&self, d: &mut Draw, c: &Control, r: Rect, p: &Palette) {
@@ -982,7 +1081,7 @@ mod tests {
     }
 
     fn ui(i: Inputs) -> Ui {
-        Ui::new(i, true, Rc::new(Measure::new()), 504.0, 680.0, true)
+        Ui::new(i, true, Rc::new(Measure::new()), 760.0, 640.0, true)
     }
 
     /// Presses and releases at the center of `action`'s control, scrolled into view (`dx` from the center).
@@ -1022,6 +1121,11 @@ mod tests {
         assert_eq!(cmd, Some((Action::Autostart, 0)));
         apply(&ctx, &u.inputs, Action::Autostart, 0);
         assert!(!store.load().autostart, "saved to settings.json");
+        assert!(u.control(Action::Feature(Kind::Timer)).is_none(), "only the chosen section is on the sheet");
+        let nav = nav_rect(1);
+        u.pointer_down(nav.x + 40.0, nav.cy());
+        assert_eq!(u.pointer_up(nav.x + 40.0, nav.cy()), None, "a sidebar click changes no setting");
+        assert_eq!(u.tab, 1, "it opens «Активности»");
         let cmd = click(&mut u, Action::Feature(Kind::Timer), 0.0).unwrap();
         apply(&ctx, &u.inputs, cmd.0, cmd.1);
         assert!(!store.load().features.timer);
@@ -1079,7 +1183,11 @@ mod tests {
         u.key(VK_TAB, true);
         assert_eq!(u.focus, Some(Action::Autostart), "Shift+Tab goes back");
         u.key(VK_TAB, true);
-        assert_eq!(u.focus, Some(Action::HotkeyCombo), "wraps to the last");
+        assert_eq!(u.focus, Some(Action::IslandScale), "wraps to the last of the section");
+        u.cycle(true);
+        assert_eq!((u.tab, u.focus), (3, None), "Ctrl+Shift+Tab: the previous section, round, nothing focused");
+        u.key(VK_TAB, true);
+        assert_eq!(u.focus, Some(Action::HotkeyCombo));
         u.key(VK_RETURN, false);
         u.key(VK_DOWN, false);
         assert_eq!(u.key(VK_RETURN, false), (true, Some((Action::HotkeyCombo, 1))));
@@ -1087,8 +1195,9 @@ mod tests {
 
     #[test]
     fn the_page_scrolls_by_wheel_and_by_dragging_the_bar() {
-        let mut u = ui(Inputs::sample());
-        assert!(u.content_height() > 680.0, "taller than the window");
+        let mut u = Ui::new(Inputs::sample(), true, Rc::new(Measure::new()), 760.0, 300.0, true);
+        u.select(1);
+        assert!(u.content_height() > 300.0, "taller than the window");
         u.wheel(-120.0);
         assert_eq!(u.scroll.offset, Scroll::STEP);
         let t = u.thumb();
