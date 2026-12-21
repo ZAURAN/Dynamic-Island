@@ -920,7 +920,7 @@ impl Ui {
     fn paint_sidebar(&self, d: &mut Draw, p: &Palette) {
         // the mark: the island itself, a small dark capsule with a blue activity dot at its left
         let mark = Rect::new(18.0, 23.0, 26.0, 9.0);
-        d.round(mark, 4.5, if self.light { p.text } else { p.active });
+        d.round(mark, 4.5, if self.light { p.text } else { p.thumb }); // dark: `active` was 1.4:1 on the sidebar
         d.round(Rect::new(mark.x + 3.0, mark.y + 2.5, 4.0, 4.0), 2.0, p.accent);
         draw_text(d, Style::Button, PRODUCT, Rect::new(mark.right() + 9.0, 17.0, SIDE - mark.right() - 20.0, 21.0), p.text);
         let marker = Rect { y: NAV_TOP + NAV_PITCH * self.tab_marker.value, ..nav_rect(0) };
