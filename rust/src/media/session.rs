@@ -4,7 +4,7 @@ use super::color::dominant;
 use std::collections::HashMap;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
-use windows::core::{HSTRING, Result};
+use windows::core::{Ref, Result, HSTRING};
 use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Imaging::*;
 use windows::Media::Control::*;
@@ -126,6 +126,73 @@ const PLAYING: GlobalSystemMediaTransportControlsSessionPlaybackStatus = GlobalS
 struct Subscribed {
     session: Session,
     tokens: (i64, i64, i64),
+    live: Arc<Mutex<Live>>,
+}
+
+/// What a session last said about itself. Written by its events, only read by the worker.
+/// `GetPlaybackInfo` and `GetTimelineProperties` hand out an object that Windows replaces without a lock when the player
+/// changes: a call from another thread at that moment frees it twice and takes the process down (0xc0000374). Inside the
+/// event the replacement is already over, so these two are called there and nowhere else.
+#[derive(Default)]
+struct Live {
+    info: Option<Info>,
+    line: Option<Line>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Info {
+    playing: bool,
+    next: bool,
+    prev: bool,
+    play_pause: bool,
+    seek: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Line {
+    start: Duration,
+    end: Duration,
+    position: Duration,
+    at: Instant,
+}
+
+impl Info {
+    fn read(s: &Session) -> Result<Self> {
+        let info = s.GetPlaybackInfo()?;
+        let c = info.Controls()?;
+        Ok(Self {
+            playing: info.PlaybackStatus()? == PLAYING,
+            next: c.IsNextEnabled()?,
+            prev: c.IsPreviousEnabled()?,
+            play_pause: c.IsPlayPauseToggleEnabled()? || c.IsPlayEnabled()? || c.IsPauseEnabled()?,
+            seek: c.IsPlaybackPositionEnabled()?,
+        })
+    }
+}
+
+impl Line {
+    fn read(s: &Session) -> Result<Self> {
+        let tl = s.GetTimelineProperties()?;
+        // ponytail: position age taken as «now»; use LastUpdatedTime if the progress bar visibly lags
+        Ok(Self { start: ticks(tl.StartTime()?), end: ticks(tl.EndTime()?), position: ticks(tl.Position()?), at: Instant::now() })
+    }
+}
+
+impl Live {
+    /// A pause or a resume need not come with a new position: the time played so far is kept, the pause is not counted.
+    fn set_info(&mut self, info: Info, now: Instant) {
+        let was = self.info.replace(info).is_some_and(|i| i.playing);
+        if let (true, Some(line)) = (was != info.playing, &mut self.line) {
+            if was {
+                line.position += now.saturating_duration_since(line.at);
+            }
+            line.at = now;
+        }
+    }
+}
+
+fn lock(live: &Mutex<Live>) -> std::sync::MutexGuard<'_, Live> {
+    live.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 struct Worker {
@@ -148,8 +215,8 @@ fn ticks(d: windows::Foundation::TimeSpan) -> Duration {
     Duration::from_nanos(d.Duration.max(0) as u64 * 100)
 }
 
-fn is_playing(s: &Session) -> bool {
-    s.GetPlaybackInfo().and_then(|p| p.PlaybackStatus()).is_ok_and(|st| st == PLAYING)
+fn is_playing(s: &Subscribed) -> bool {
+    lock(&s.live).info.is_some_and(|i| i.playing)
 }
 
 fn first_non_empty(values: &[String]) -> String {
@@ -175,38 +242,44 @@ impl Worker {
 
     fn sync_sessions(&mut self, manager: &Manager) -> Result<()> {
         let sessions = manager.GetSessions()?;
-        let mut live = Vec::new();
+        let mut present = Vec::new();
         for s in sessions {
             let id = s.SourceAppUserModelId()?.to_string();
-            live.push(id.clone());
+            present.push(id.clone());
             if self.subs.contains_key(&id) {
                 continue;
             }
-            let send = |props: bool| {
-                let tx = self.tx.clone();
-                move || {
-                    _ = tx.send(Cmd::Refresh(props));
-                }
-            };
-            let (a, b, c) = (send(true), send(false), send(false));
+            let live = Arc::new(Mutex::new(Live::default()));
+            let (a, b, c) = (self.tx.clone(), self.tx.clone(), self.tx.clone());
+            let (on_info, on_line) = (live.clone(), live.clone());
             let tokens = (
                 s.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
-                    a();
+                    _ = a.send(Cmd::Refresh(true));
                     Ok(())
                 }))?,
-                s.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
-                    b();
+                s.PlaybackInfoChanged(&TypedEventHandler::new(move |s: Ref<Session>, _| {
+                    let info = Info::read(s.ok()?)?;
+                    lock(&on_info).set_info(info, Instant::now());
+                    _ = b.send(Cmd::Refresh(false));
                     Ok(())
                 }))?,
-                s.TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| {
-                    c();
+                s.TimelinePropertiesChanged(&TypedEventHandler::new(move |s: Ref<Session>, _| {
+                    let line = Line::read(s.ok()?)?;
+                    lock(&on_line).line = Some(line);
+                    _ = c.send(Cmd::Refresh(false));
                     Ok(())
                 }))?,
             );
-            self.subs.insert(id, Subscribed { session: s, tokens });
+            // no event tells the state a session starts with: the one read outside an event, once per session
+            let (info, line) = (Info::read(&s)?, Line::read(&s)?);
+            let mut first = lock(&live);
+            first.info.get_or_insert(info);
+            first.line.get_or_insert(line);
+            drop(first);
+            self.subs.insert(id, Subscribed { session: s, tokens, live });
         }
         self.subs.retain(|id, sub| {
-            let keep = live.contains(id);
+            let keep = present.contains(id);
             if !keep {
                 _ = sub.session.RemoveMediaPropertiesChanged(sub.tokens.0);
                 _ = sub.session.RemovePlaybackInfoChanged(sub.tokens.1);
@@ -226,10 +299,10 @@ impl Worker {
             return self.selected.clone();
         }
         let current = manager.GetCurrentSession().ok().and_then(|s| s.SourceAppUserModelId().ok()).map(|h| h.to_string());
-        if let Some(id) = current.as_ref().filter(|id| self.subs.get(*id).is_some_and(|s| is_playing(&s.session))) {
+        if let Some(id) = current.as_ref().filter(|id| self.subs.get(*id).is_some_and(|s| is_playing(s))) {
             return Some(id.clone());
         }
-        let playing = self.subs.iter().find(|(_, s)| is_playing(&s.session)).map(|(id, _)| id.clone());
+        let playing = self.subs.iter().find(|(_, s)| is_playing(s)).map(|(id, _)| id.clone());
         playing.or(current.filter(|id| self.subs.contains_key(id))).or_else(|| self.subs.keys().next().cloned())
     }
 
@@ -291,30 +364,29 @@ impl Worker {
         let id = self.pick(&manager);
         let mut snap = Snapshot { sessions: self.subs.keys().map(|id| (id.clone(), app_name(id))).collect(), current: id.clone(), ..Default::default() };
         snap.sessions.sort();
-        if let Some(session) = id.as_ref().and_then(|id| self.subs.get(id)).map(|s| s.session.clone()) {
+        if let Some((session, live)) = id.as_ref().and_then(|id| self.subs.get(id)).map(|s| (s.session.clone(), s.live.clone())) {
             let id = id.expect("session found by id");
             if props || self.shown.as_ref() != Some(&id) {
                 self.read_properties(&id, &session)?;
             }
             self.shown = Some(id);
-            let info = session.GetPlaybackInfo()?;
-            let c = info.Controls()?;
+            let (info, line) = {
+                let live = lock(&live);
+                (live.info.unwrap_or_default(), live.line)
+            };
             snap.track = self.track.clone();
             snap.artwork = self.artwork.clone();
             snap.accent = self.accent;
-            snap.playing = info.PlaybackStatus()? == PLAYING;
-            snap.can_next = c.IsNextEnabled()?;
-            snap.can_prev = c.IsPreviousEnabled()?;
-            snap.can_play_pause = c.IsPlayPauseToggleEnabled()? || c.IsPlayEnabled()? || c.IsPauseEnabled()?;
-            let tl = session.GetTimelineProperties()?;
-            self.timeline_start = ticks(tl.StartTime()?);
-            let (start, end) = (self.timeline_start, ticks(tl.EndTime()?));
-            if end > start {
-                snap.duration = Some(end - start);
-                snap.position = Some(ticks(tl.Position()?).saturating_sub(start));
-                // ponytail: position age taken as «now»; use LastUpdatedTime if the progress bar visibly lags
-                snap.position_at = Some(Instant::now());
-                snap.can_seek = c.IsPlaybackPositionEnabled()?;
+            snap.playing = info.playing;
+            snap.can_next = info.next;
+            snap.can_prev = info.prev;
+            snap.can_play_pause = info.play_pause;
+            self.timeline_start = line.map_or(Duration::ZERO, |l| l.start);
+            if let Some(l) = line.filter(|l| l.end > l.start) {
+                snap.duration = Some(l.end - l.start);
+                snap.position = Some(l.position.saturating_sub(l.start));
+                snap.position_at = Some(l.at);
+                snap.can_seek = info.seek;
             }
         } else {
             self.shown = None;
@@ -470,6 +542,19 @@ mod tests {
     #[test]
     fn unknown_duration_extrapolates_without_clamp() {
         assert_eq!(snap(true, Some(10), None).estimated_position(at(60.0)), Some(Duration::from_secs(70)));
+    }
+
+    #[test]
+    fn a_pause_keeps_the_played_time_and_is_not_counted_itself() {
+        let (on, off) = (Info { playing: true, ..Default::default() }, Info::default());
+        let line = Line { start: Duration::ZERO, end: Duration::from_secs(100), position: Duration::from_secs(10), at: at(0.0) };
+        let mut live = Live { info: Some(on), line: Some(line) };
+        live.set_info(on, at(3.0));
+        assert_eq!(live.line.unwrap().at, at(0.0), "nothing changed");
+        live.set_info(off, at(5.0));
+        assert_eq!(live.line.unwrap().position, Duration::from_secs(15));
+        live.set_info(on, at(60.0));
+        assert_eq!((live.line.unwrap().position, live.line.unwrap().at), (Duration::from_secs(15), at(60.0)));
     }
 
     #[test]
