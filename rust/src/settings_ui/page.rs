@@ -293,6 +293,7 @@ pub fn sections(i: &Inputs) -> Vec<Section> {
                 feature("Микрофон и камера", None, Kind::Privacy),
                 feature("Загрузки", Some("Готовый файл в папке «Загрузки»"), Kind::Downloads),
                 feature("Сеть", Some("Wi-Fi, интернет и VPN"), Kind::Network),
+                feature("Наушники Bluetooth", Some("Название и заряд при подключении"), Kind::Headphones),
             ],
         },
         Section { title: "ИИ-агенты", lines: agents },
@@ -1099,7 +1100,7 @@ mod tests {
         let titles: Vec<_> = sections(&i).iter().map(|s| s.title).collect();
         assert_eq!(titles, ["Основные", "Активности", "ИИ-агенты", "Горячая клавиша"]);
         let rows = rows(&i);
-        assert_eq!(rows.iter().filter(|r| matches!(r.ctl, Ctl::Toggle(_))).count(), 1 + 2 + 10 + 1 + 1, "autostart, fullscreen + tuck, 10 activities, approvals, hotkey");
+        assert_eq!(rows.iter().filter(|r| matches!(r.ctl, Ctl::Toggle(_))).count(), 1 + 2 + 11 + 1 + 1, "autostart, fullscreen + tuck, 11 activities, approvals, hotkey");
         let segments: Vec<_> = rows.iter().filter_map(|r| if let Ctl::Segments(items, sel, _) = r.ctl { Some((items, sel)) } else { None }).collect();
         assert_eq!(segments, [(IDLE_STYLES, 0), (SIZES, 1), (PROVIDERS, 0)]);
         assert_eq!(IDLE_STYLES, ["Капсула", "Полоска", "Скрыт"]);

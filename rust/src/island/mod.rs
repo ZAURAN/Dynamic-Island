@@ -23,6 +23,7 @@ pub enum Kind {
     Downloads,
     // not in C#
     Network,
+    Headphones,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
