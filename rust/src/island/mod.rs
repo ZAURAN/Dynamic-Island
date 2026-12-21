@@ -21,6 +21,8 @@ pub enum Kind {
     Privacy,
     Onboarding,
     Downloads,
+    // not in C#
+    Network,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

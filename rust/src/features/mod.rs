@@ -1,4 +1,4 @@
-//! Features ("вишки"): the trait every activity implements, what it may do (`FeatureCtx`) and the registry of all 11.
+//! Features ("вишки"): the trait every activity implements, what it may do (`FeatureCtx`) and the registry of them all.
 //! A feature lives in its own file; adding or filling one never touches the window.
 
 pub mod agents;
@@ -7,6 +7,7 @@ pub mod chat;
 pub mod downloads;
 pub mod keyboard;
 pub mod media;
+pub mod network;
 pub mod onboarding;
 pub mod privacy;
 pub mod timer;
@@ -282,6 +283,7 @@ impl Registry {
             Box::new(keyboard::KeyboardFeature::new(ctx)),
             Box::new(privacy::PrivacyFeature::new(ctx)),
             Box::new(downloads::DownloadsFeature::new(ctx)),
+            Box::new(network::NetworkFeature::new(ctx)),
             Box::new(onboarding::OnboardingFeature::new(ctx)),
         ];
         Self { items: all.into_iter().map(|feature| Entry { feature, active: false }).collect() }
@@ -387,11 +389,11 @@ mod tests {
     }
 
     #[test]
-    fn registry_holds_all_ten_kinds_in_tab_order() {
+    fn registry_holds_every_kind_in_tab_order() {
         let c = ctx("kinds");
         let r = Registry::new(&c);
         use Kind::*;
-        assert_eq!(r.kinds(), [Media, Agents, Chat, Timer, Volume, Battery, Keyboard, Privacy, Downloads, Onboarding]);
+        assert_eq!(r.kinds(), [Media, Agents, Chat, Timer, Volume, Battery, Keyboard, Privacy, Downloads, Network, Onboarding]);
     }
 
     #[test]

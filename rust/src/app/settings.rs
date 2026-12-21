@@ -62,13 +62,28 @@ pub struct FeatureToggles {
     pub keyboard: bool,
     pub privacy: bool,
     pub downloads: bool,
+    // not C# fields: written only when switched from the default, so a C# file rewrites unchanged
+    #[serde(skip_serializing_if = "is_true")]
+    pub network: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
 impl Default for FeatureToggles {
     fn default() -> Self {
-        Self { media: true, agents: true, chat: true, timer: true, volume_hud: true, battery: true, keyboard: true, privacy: true, downloads: true, extra: Map::new() }
+        Self {
+            media: true,
+            agents: true,
+            chat: true,
+            timer: true,
+            volume_hud: true,
+            battery: true,
+            keyboard: true,
+            privacy: true,
+            downloads: true,
+            network: true,
+            extra: Map::new(),
+        }
     }
 }
 
@@ -85,6 +100,7 @@ impl FeatureToggles {
             Kind::Keyboard => self.keyboard,
             Kind::Privacy => self.privacy,
             Kind::Downloads => self.downloads,
+            Kind::Network => self.network,
             Kind::Onboarding => true,
         }
     }
@@ -100,6 +116,7 @@ impl FeatureToggles {
             Kind::Keyboard => &mut self.keyboard,
             Kind::Privacy => &mut self.privacy,
             Kind::Downloads => &mut self.downloads,
+            Kind::Network => &mut self.network,
             Kind::Onboarding => return,
         };
         *field = on;
@@ -188,6 +205,10 @@ impl AppSettings {
         self.hook_token = bytes.iter().map(|b| format!("{b:02x}")).collect();
         true
     }
+}
+
+fn is_true(on: &bool) -> bool {
+    *on
 }
 
 fn is_one(k: &f64) -> bool {
@@ -427,6 +448,23 @@ mod tests {
         let text = fs::read_to_string(&f).unwrap();
         assert_eq!(text.to_lowercase().matches("\"hooktoken\"").count(), 1, "one token key: {text}");
         assert!(!text.contains("HookToken") && !text.contains("IDLESTYLE") && !text.contains("\"Features\""));
+    }
+
+    #[test]
+    fn new_features_are_on_by_default_and_stay_out_of_the_file_until_switched_off() {
+        let d = temp("new-features");
+        let f = d.join("settings.json");
+        let store = SettingsStore::new(&f);
+        let mut s = store.load();
+        for kind in [Kind::Network] {
+            assert!(s.features.is_enabled(kind), "{kind:?}");
+        }
+        assert!(!fs::read_to_string(&f).unwrap().contains("network"));
+        s.features.set(Kind::Network, false);
+        store.save(&mut s).unwrap();
+        assert!(fs::read_to_string(&f).unwrap().contains("\"network\": false"));
+        let back = store.load().features;
+        assert!(!back.network);
     }
 
     #[test]

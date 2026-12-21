@@ -292,6 +292,7 @@ pub fn sections(i: &Inputs) -> Vec<Section> {
                 feature("Раскладка и Caps Lock", None, Kind::Keyboard),
                 feature("Микрофон и камера", None, Kind::Privacy),
                 feature("Загрузки", Some("Готовый файл в папке «Загрузки»"), Kind::Downloads),
+                feature("Сеть", Some("Wi-Fi, интернет и VPN"), Kind::Network),
             ],
         },
         Section { title: "ИИ-агенты", lines: agents },
@@ -1093,12 +1094,12 @@ mod tests {
     }
 
     #[test]
-    fn the_page_has_every_csharp_row_fourteen_switches_and_the_size_segments() {
+    fn the_page_has_every_csharp_row_every_switch_and_the_size_segments() {
         let i = Inputs::sample();
         let titles: Vec<_> = sections(&i).iter().map(|s| s.title).collect();
         assert_eq!(titles, ["Основные", "Активности", "ИИ-агенты", "Горячая клавиша"]);
         let rows = rows(&i);
-        assert_eq!(rows.iter().filter(|r| matches!(r.ctl, Ctl::Toggle(_))).count(), 1 + 2 + 9 + 1 + 1, "autostart, fullscreen + tuck, 9 activities, approvals, hotkey");
+        assert_eq!(rows.iter().filter(|r| matches!(r.ctl, Ctl::Toggle(_))).count(), 1 + 2 + 10 + 1 + 1, "autostart, fullscreen + tuck, 10 activities, approvals, hotkey");
         let segments: Vec<_> = rows.iter().filter_map(|r| if let Ctl::Segments(items, sel, _) = r.ctl { Some((items, sel)) } else { None }).collect();
         assert_eq!(segments, [(IDLE_STYLES, 0), (SIZES, 1), (PROVIDERS, 0)]);
         assert_eq!(IDLE_STYLES, ["Капсула", "Полоска", "Скрыт"]);

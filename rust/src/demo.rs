@@ -9,10 +9,10 @@ use crate::app::{log, App};
 use crate::features::{priority, FeatureCtx, Kind, PeekPayload, PeekRequest, Registry};
 use std::time::Duration;
 
-/// The C# scenes (`Demo/DemoScenarios.cs`, `All`); features ignore the ones they don't know.
+/// The C# scenes (`Demo/DemoScenarios.cs`, `All`) and those of the features C# never had; features ignore the ones they don't know.
 pub const ALL: &[&str] = &[
     "idle", "sliver", "media", "media-peek", "media-expanded", "agents", "permission", "done", "chat", "timer", "timer-done", "volume", "battery", "download",
-    "layout", "privacy", "bubble", "onboarding", "tour",
+    "layout", "privacy", "network", "bubble", "onboarding", "tour",
 ];
 
 /// Shell scenes: the island's shape, springs and transitions on music and agent data; `crash` checks the panic net.
@@ -221,10 +221,10 @@ mod tests {
 
     #[test]
     fn tour_walks_every_scene_of_the_contract_three_seconds_each() {
-        // C# DemoTourTests.Contract
+        // C# DemoTourTests.Contract + network
         let contract = [
             "idle", "sliver", "media", "media-peek", "media-expanded", "agents", "permission", "done", "chat", "timer", "timer-done", "volume", "battery", "download",
-            "layout", "privacy", "bubble", "onboarding",
+            "layout", "privacy", "network", "bubble", "onboarding",
         ];
         assert_eq!(tour_steps(), contract);
         assert_eq!(TOUR_STEP, Duration::from_secs(3));
@@ -278,6 +278,7 @@ mod tests {
         assert_eq!(mc("download"), (IslandMode::Peek, Some(Kind::Downloads)));
         assert_eq!(mc("layout"), (IslandMode::Peek, Some(Kind::Keyboard)));
         assert_eq!(mc("privacy"), (IslandMode::Peek, Some(Kind::Privacy)));
+        assert_eq!(mc("network"), (IslandMode::Peek, Some(Kind::Network)));
         assert_eq!(seen["bubble"].mode, IslandMode::Compact);
         assert!(seen["bubble"].bubble.is_some());
         assert_eq!(mc("onboarding"), (IslandMode::Expanded, Some(Kind::Onboarding)));
