@@ -96,7 +96,7 @@ pub enum Font {
     Small,
     /// Text 12, wraps, top-aligned.
     Wrapped,
-    /// Cascadia Mono 13 bold.
+    /// Cascadia Mono 13.
     Mono,
     /// Text 13 semibold (C# `CompactText`: tabs, compact labels).
     Compact,
@@ -139,7 +139,7 @@ impl Fonts {
                 text(body, DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.0, false)?,
                 text(body, DWRITE_FONT_WEIGHT_NORMAL, 12.0, false)?,
                 wrapped,
-                text(w!("Cascadia Mono"), DWRITE_FONT_WEIGHT_BOLD, 13.0, false)?,
+                text(w!("Cascadia Mono"), DWRITE_FONT_WEIGHT_NORMAL, 13.0, false)?,
                 text(body, DWRITE_FONT_WEIGHT_SEMI_BOLD, 13.0, false)?,
             ];
             Ok(Self { dwrite, formats, icons: RefCell::new(Vec::new()) })
