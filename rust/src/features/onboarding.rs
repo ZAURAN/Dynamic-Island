@@ -168,7 +168,8 @@ impl Feature for OnboardingFeature {
                     for (rect, label, is_connect) in [(connect, "Подключить", true), (later, "Позже", false)] {
                         d.round(rect, CHIP_H / 2.0, BUTTON_FILL);
                         let tw = d.text_width(label, Font::Compact) + 2.0;
-                        d.text(label, Font::Compact, Rect { x: rect.x + (rect.w - tw) / 2.0, y: cy - 10.0, w: tw, h: 20.0 }, WHITE);
+                        let fg = if is_connect { WHITE } else { SECONDARY }; // «Позже» is the quieter choice
+                        d.text(label, Font::Compact, Rect { x: rect.x + (rect.w - tw) / 2.0, y: cy - 10.0, w: tw, h: 20.0 }, fg);
                         self.chips.push((rect, agent, is_connect));
                     }
                 }
