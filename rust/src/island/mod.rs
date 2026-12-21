@@ -14,7 +14,6 @@ pub enum Kind {
     Media,
     Agents,
     Timer,
-    Shelf,
     Chat,
     Volume,
     Battery,

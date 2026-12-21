@@ -475,7 +475,7 @@ impl Feature for AgentsFeature {
                 state_badge(d, p.state, x, cy, 18.0);
                 let mut text_right = right - 36.0;
                 d.round(Rect { x: right - 28.0, y: y + 14.0, w: 28.0, h: 28.0 }, 14.0, (1.0, 1.0, 1.0, 0.08)); // the folder button's disc
-                d.icon("\u{E8B7}", 14.0, Rect { x: right - 28.0, y: y + 14.0, w: 28.0, h: 28.0 }, if p.cwd.is_some() { SECONDARY } else { (SECONDARY.0, SECONDARY.1, SECONDARY.2, SECONDARY.3 * 0.35) }); // the shelf tab's outline folder
+                d.icon("\u{E8B7}", 14.0, Rect { x: right - 28.0, y: y + 14.0, w: 28.0, h: 28.0 }, if p.cwd.is_some() { SECONDARY } else { (SECONDARY.0, SECONDARY.1, SECONDARY.2, SECONDARY.3 * 0.35) }); // outline folder
                 if p.state.working() {
                     let t = elapsed(d.now_ms, p.turn_started);
                     let w = d.text_width(&t, Font::Small) + 2.0;

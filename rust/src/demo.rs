@@ -11,7 +11,7 @@ use std::time::Duration;
 
 /// The C# scenes (`Demo/DemoScenarios.cs`, `All`); features ignore the ones they don't know.
 pub const ALL: &[&str] = &[
-    "idle", "sliver", "media", "media-peek", "media-expanded", "agents", "permission", "done", "chat", "timer", "timer-done", "shelf", "volume", "battery", "download",
+    "idle", "sliver", "media", "media-peek", "media-expanded", "agents", "permission", "done", "chat", "timer", "timer-done", "volume", "battery", "download",
     "layout", "privacy", "bubble", "onboarding", "tour",
 ];
 
@@ -223,7 +223,7 @@ mod tests {
     fn tour_walks_every_scene_of_the_contract_three_seconds_each() {
         // C# DemoTourTests.Contract
         let contract = [
-            "idle", "sliver", "media", "media-peek", "media-expanded", "agents", "permission", "done", "chat", "timer", "timer-done", "shelf", "volume", "battery", "download",
+            "idle", "sliver", "media", "media-peek", "media-expanded", "agents", "permission", "done", "chat", "timer", "timer-done", "volume", "battery", "download",
             "layout", "privacy", "bubble", "onboarding",
         ];
         assert_eq!(tour_steps(), contract);
@@ -273,7 +273,6 @@ mod tests {
         assert_eq!(mc("chat"), (IslandMode::Expanded, Some(Kind::Chat)));
         assert_eq!(mc("timer"), (IslandMode::Compact, Some(Kind::Timer)));
         assert_eq!(mc("timer-done"), (IslandMode::Peek, Some(Kind::Timer)));
-        assert_eq!(mc("shelf"), (IslandMode::Expanded, Some(Kind::Shelf)));
         assert_eq!(mc("volume"), (IslandMode::Peek, Some(Kind::Volume)));
         assert_eq!(mc("battery"), (IslandMode::Peek, Some(Kind::Battery)));
         assert_eq!(mc("download"), (IslandMode::Peek, Some(Kind::Downloads)));

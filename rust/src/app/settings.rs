@@ -57,7 +57,6 @@ pub struct FeatureToggles {
     pub agents: bool,
     pub chat: bool,
     pub timer: bool,
-    pub shelf: bool,
     pub volume_hud: bool,
     pub battery: bool,
     pub keyboard: bool,
@@ -69,7 +68,7 @@ pub struct FeatureToggles {
 
 impl Default for FeatureToggles {
     fn default() -> Self {
-        Self { media: true, agents: true, chat: true, timer: true, shelf: true, volume_hud: true, battery: true, keyboard: true, privacy: true, downloads: true, extra: Map::new() }
+        Self { media: true, agents: true, chat: true, timer: true, volume_hud: true, battery: true, keyboard: true, privacy: true, downloads: true, extra: Map::new() }
     }
 }
 
@@ -81,7 +80,6 @@ impl FeatureToggles {
             Kind::Agents => self.agents,
             Kind::Chat => self.chat,
             Kind::Timer => self.timer,
-            Kind::Shelf => self.shelf,
             Kind::Volume => self.volume_hud,
             Kind::Battery => self.battery,
             Kind::Keyboard => self.keyboard,
@@ -97,7 +95,6 @@ impl FeatureToggles {
             Kind::Agents => &mut self.agents,
             Kind::Chat => &mut self.chat,
             Kind::Timer => &mut self.timer,
-            Kind::Shelf => &mut self.shelf,
             Kind::Volume => &mut self.volume_hud,
             Kind::Battery => &mut self.battery,
             Kind::Keyboard => &mut self.keyboard,
@@ -322,7 +319,6 @@ mod tests {
     "agents": true,
     "chat": false,
     "timer": true,
-    "shelf": true,
     "volumeHud": false,
     "battery": true,
     "keyboard": true,
@@ -409,7 +405,7 @@ mod tests {
         let store = SettingsStore::new(&f);
         let mut s = store.load();
         assert_eq!((s.idle_style, s.chat_hotkey_combo.as_str(), s.hook_port, s.approval_timeout_sec), (IdleStyle::Hidden, "Ctrl+Alt+Space", 48000, 120));
-        assert!(!s.features.media && !s.features.shelf && !s.features.keyboard && s.codex_approvals_connected && !s.approvals_in_island);
+        assert!(!s.features.media && s.features.extra["shelf"] == false && !s.features.keyboard && s.codex_approvals_connected && !s.approvals_in_island);
         store.save(&mut s).unwrap();
         let back: Value = serde_json::from_str(&fs::read_to_string(&f).unwrap()).unwrap();
         assert_eq!(back, serde_json::from_str::<Value>(CSHARP).unwrap());

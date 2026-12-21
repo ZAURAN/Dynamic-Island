@@ -9,7 +9,6 @@ pub mod keyboard;
 pub mod media;
 pub mod onboarding;
 pub mod privacy;
-pub mod shelf;
 pub mod timer;
 pub mod volume;
 
@@ -70,7 +69,7 @@ pub enum Key {
 /// compact and peek — the shape; page — the page area under the tabs; bubble — the 36×36 bubble.
 pub trait Feature: Any {
     fn kind(&self) -> Kind;
-    /// Russian tab name: «Музыка», «Агенты», «Спросить», «Таймер», «Полка» …
+    /// Russian tab name: «Музыка», «Агенты», «Спросить», «Таймер» …
     fn title(&self) -> &'static str;
     /// Segoe Fluent Icons code point for the tab and the bubble.
     fn glyph(&self) -> &'static str;
@@ -113,7 +112,7 @@ pub trait Feature: Any {
     fn on_drag(&mut self, _over: bool) -> bool {
         false
     }
-    /// Files dropped on the island (the shelf).
+    /// Files dropped on the island.
     fn on_drop(&mut self, _paths: &[PathBuf]) -> bool {
         false
     }
@@ -266,7 +265,7 @@ struct Entry {
     active: bool,
 }
 
-/// All features in tab order (C# module `Order`): Media, Agents, Chat, Timer, Shelf, then the HUDs, Onboarding last.
+/// All features in tab order (C# module `Order`): Media, Agents, Chat, Timer, then the HUDs, Onboarding last.
 pub struct Registry {
     items: Vec<Entry>,
 }
@@ -278,7 +277,6 @@ impl Registry {
             Box::new(agents::AgentsFeature::new(ctx)),
             Box::new(chat::ChatFeature::new(ctx)),
             Box::new(timer::TimerFeature::new(ctx)),
-            Box::new(shelf::ShelfFeature::new(ctx)),
             Box::new(volume::VolumeFeature::new(ctx)),
             Box::new(battery::BatteryFeature::new(ctx)),
             Box::new(keyboard::KeyboardFeature::new(ctx)),
@@ -389,11 +387,11 @@ mod tests {
     }
 
     #[test]
-    fn registry_holds_all_eleven_kinds_in_tab_order() {
+    fn registry_holds_all_ten_kinds_in_tab_order() {
         let c = ctx("kinds");
         let r = Registry::new(&c);
         use Kind::*;
-        assert_eq!(r.kinds(), [Media, Agents, Chat, Timer, Shelf, Volume, Battery, Keyboard, Privacy, Downloads, Onboarding]);
+        assert_eq!(r.kinds(), [Media, Agents, Chat, Timer, Volume, Battery, Keyboard, Privacy, Downloads, Onboarding]);
     }
 
     #[test]
