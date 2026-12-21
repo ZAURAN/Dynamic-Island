@@ -12,7 +12,7 @@ use std::time::Duration;
 /// The C# scenes (`Demo/DemoScenarios.cs`, `All`) and those of the features C# never had; features ignore the ones they don't know.
 pub const ALL: &[&str] = &[
     "idle", "sliver", "media", "media-peek", "media-expanded", "agents", "permission", "done", "chat", "timer", "timer-done", "volume", "battery", "download",
-    "layout", "privacy", "network", "headphones", "bubble", "onboarding", "tour",
+    "layout", "privacy", "network", "headphones", "brightness", "bubble", "onboarding", "tour",
 ];
 
 /// Shell scenes: the island's shape, springs and transitions on music and agent data; `crash` checks the panic net.
@@ -221,10 +221,10 @@ mod tests {
 
     #[test]
     fn tour_walks_every_scene_of_the_contract_three_seconds_each() {
-        // C# DemoTourTests.Contract + network, headphones
+        // C# DemoTourTests.Contract + network, headphones, brightness
         let contract = [
             "idle", "sliver", "media", "media-peek", "media-expanded", "agents", "permission", "done", "chat", "timer", "timer-done", "volume", "battery", "download",
-            "layout", "privacy", "network", "headphones", "bubble", "onboarding",
+            "layout", "privacy", "network", "headphones", "brightness", "bubble", "onboarding",
         ];
         assert_eq!(tour_steps(), contract);
         assert_eq!(TOUR_STEP, Duration::from_secs(3));
@@ -280,6 +280,7 @@ mod tests {
         assert_eq!(mc("privacy"), (IslandMode::Peek, Some(Kind::Privacy)));
         assert_eq!(mc("network"), (IslandMode::Peek, Some(Kind::Network)));
         assert_eq!(mc("headphones"), (IslandMode::Peek, Some(Kind::Headphones)));
+        assert_eq!(mc("brightness"), (IslandMode::Peek, Some(Kind::Brightness)));
         assert_eq!(seen["bubble"].mode, IslandMode::Compact);
         assert!(seen["bubble"].bubble.is_some());
         assert_eq!(mc("onboarding"), (IslandMode::Expanded, Some(Kind::Onboarding)));

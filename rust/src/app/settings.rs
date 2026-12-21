@@ -67,6 +67,8 @@ pub struct FeatureToggles {
     pub network: bool,
     #[serde(skip_serializing_if = "is_true")]
     pub headphones: bool,
+    #[serde(skip_serializing_if = "is_true")]
+    pub brightness: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -85,6 +87,7 @@ impl Default for FeatureToggles {
             downloads: true,
             network: true,
             headphones: true,
+            brightness: true,
             extra: Map::new(),
         }
     }
@@ -105,6 +108,7 @@ impl FeatureToggles {
             Kind::Downloads => self.downloads,
             Kind::Network => self.network,
             Kind::Headphones => self.headphones,
+            Kind::Brightness => self.brightness,
             Kind::Onboarding => true,
         }
     }
@@ -122,6 +126,7 @@ impl FeatureToggles {
             Kind::Downloads => &mut self.downloads,
             Kind::Network => &mut self.network,
             Kind::Headphones => &mut self.headphones,
+            Kind::Brightness => &mut self.brightness,
             Kind::Onboarding => return,
         };
         *field = on;
@@ -461,7 +466,7 @@ mod tests {
         let f = d.join("settings.json");
         let store = SettingsStore::new(&f);
         let mut s = store.load();
-        for kind in [Kind::Network, Kind::Headphones] {
+        for kind in [Kind::Network, Kind::Headphones, Kind::Brightness] {
             assert!(s.features.is_enabled(kind), "{kind:?}");
         }
         assert!(!fs::read_to_string(&f).unwrap().contains("network"));
@@ -469,7 +474,7 @@ mod tests {
         store.save(&mut s).unwrap();
         assert!(fs::read_to_string(&f).unwrap().contains("\"network\": false"));
         let back = store.load().features;
-        assert!(!back.network && back.headphones);
+        assert!(!back.network && back.headphones && back.brightness);
     }
 
     #[test]

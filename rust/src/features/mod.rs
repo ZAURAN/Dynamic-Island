@@ -3,6 +3,7 @@
 
 pub mod agents;
 pub mod battery;
+pub mod brightness;
 pub mod chat;
 pub mod downloads;
 pub mod headphones;
@@ -286,6 +287,7 @@ impl Registry {
             Box::new(downloads::DownloadsFeature::new(ctx)),
             Box::new(network::NetworkFeature::new(ctx)),
             Box::new(headphones::HeadphonesFeature::new(ctx)),
+            Box::new(brightness::BrightnessFeature::new(ctx)),
             Box::new(onboarding::OnboardingFeature::new(ctx)),
         ];
         Self { items: all.into_iter().map(|feature| Entry { feature, active: false }).collect() }
@@ -395,7 +397,7 @@ mod tests {
         let c = ctx("kinds");
         let r = Registry::new(&c);
         use Kind::*;
-        assert_eq!(r.kinds(), [Media, Agents, Chat, Timer, Volume, Battery, Keyboard, Privacy, Downloads, Network, Headphones, Onboarding]);
+        assert_eq!(r.kinds(), [Media, Agents, Chat, Timer, Volume, Battery, Keyboard, Privacy, Downloads, Network, Headphones, Brightness, Onboarding]);
     }
 
     #[test]

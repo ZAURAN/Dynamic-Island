@@ -24,6 +24,7 @@ pub enum Kind {
     // not in C#
     Network,
     Headphones,
+    Brightness,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

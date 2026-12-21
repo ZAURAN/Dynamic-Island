@@ -25,6 +25,21 @@ fn changed(last: Option<(f32, bool)>, now: (f32, bool)) -> bool {
     !matches!(last, Some((l, m)) if m == now.1 && (l - now.0).abs() < 0.005)
 }
 
+/// The level peek (volume, brightness): `icon(d, x, cy)` 20 DIP at the left, the bar, the level in numbers.
+pub fn draw_level(d: &Draw, r: Rect, value: f64, dim: bool, icon: impl FnOnce(&Draw, f64, f64)) {
+    let cy = r.cy();
+    icon(d, r.x + PEEK_PADDING, cy);
+    let x = r.x + PEEK_PADDING + 34.0;
+    // right-aligned in a box as wide as «100» so the bar never shifts while the level changes
+    let slot = d.text_width("100", Font::Compact) + 2.0;
+    let right = r.right() - PEEK_PADDING;
+    let track = Rect { x, y: cy - 3.0, w: right - slot - 12.0 - x, h: 6.0 };
+    widgets::progress(d, track, value, if dim { TERTIARY } else { WHITE });
+    let level = format!("{}", (value * 100.0).round() as i64);
+    let w = d.text_width(&level, Font::Compact) + 2.0;
+    d.text(&level, Font::Compact, Rect { x: right - w, y: cy - 10.0, w, h: 20.0 }, if dim { TERTIARY } else { SECONDARY });
+}
+
 pub struct VolumeFeature {
     ctx: FeatureCtx,
     audio: Option<SharedAudio>,
@@ -99,18 +114,7 @@ impl Feature for VolumeFeature {
 
     fn draw_peek(&mut self, d: &mut Draw, r: Rect, _payload: &PeekPayload) {
         let v = self.last.unwrap_or((0.0, false));
-        let cy = r.cy();
-        Self::speaker(d, v, r.x + PEEK_PADDING, cy, 20.0);
-        let x = r.x + PEEK_PADDING + 34.0;
-        // the level in numbers, right-aligned in a box as wide as «100» so the bar never shifts while it changes
-        let slot = d.text_width("100", Font::Compact) + 2.0;
-        let right = r.right() - PEEK_PADDING;
-        let track = Rect { x, y: cy - 3.0, w: right - slot - 12.0 - x, h: 6.0 };
-        let fg = if v.1 { TERTIARY } else { WHITE };
-        widgets::progress(d, track, v.0 as f64, fg);
-        let level = format!("{}", (v.0 as f64 * 100.0).round() as i64);
-        let w = d.text_width(&level, Font::Compact) + 2.0;
-        d.text(&level, Font::Compact, Rect { x: right - w, y: cy - 10.0, w, h: 20.0 }, if v.1 { TERTIARY } else { SECONDARY });
+        draw_level(d, r, v.0 as f64, v.1, |d, x, cy| Self::speaker(d, v, x, cy, 20.0));
     }
 
     fn draw_bubble(&mut self, d: &mut Draw, r: Rect) {
