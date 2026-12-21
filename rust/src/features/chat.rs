@@ -399,7 +399,9 @@ impl ChatFeature {
             }
             let name = provider_name(p);
             let tw = d.text_width(name, Font::Compact);
-            d.text(name, Font::Compact, Rect { x: seg.x + (seg.w - tw) / 2.0, w: tw + 2.0, ..seg }, label);
+            // the chosen side reads brighter than the other, not only by its thumb
+            let fg = if p == self.provider || busy { label } else { SECONDARY };
+            d.text(name, Font::Compact, Rect { x: seg.x + (seg.w - tw) / 2.0, w: tw + 2.0, ..seg }, fg);
         }
         self.hits.new_chat = None;
         if !self.session().messages().is_empty() {
@@ -441,7 +443,7 @@ impl ChatFeature {
                     let card = Rect::new(0.0, y + 4.0, w, 8.0 + lang_h + h + 9.0);
                     d.round(card, 10.0, CODE_BACK);
                     if let Some(lang) = &b.language {
-                        d.text(lang, Font::Caption, Rect::new(12.0, card.y + 6.0, inner, 14.0), TERTIARY);
+                        d.text(lang, Font::Caption, Rect::new(12.0, card.y + 6.0, inner, 14.0), SECONDARY);
                     }
                     d.text_wrap(&b.text, Font::Mono, Rect::new(12.0, card.y + 8.0 + lang_h, inner, h + 2.0), WHITE);
                     y = card.bottom() + 6.0;
