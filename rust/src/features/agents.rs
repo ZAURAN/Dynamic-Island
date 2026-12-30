@@ -49,6 +49,26 @@ fn elapsed(now_ms: i64, started: i64) -> String {
     time(Duration::from_millis((now_ms - started).max(0) as u64))
 }
 
+/// The longest project name in compact; the space between it and the right side.
+const COMPACT_NAME_MAX: f64 = 170.0;
+const COMPACT_GAP: f64 = 16.0;
+
+/// What compact says on the right: the time of the turn or what the session waits for.
+fn compact_label(p: &Session, now_ms: i64) -> (String, Rgba) {
+    match p.state {
+        State::Thinking | State::RunningTool => (elapsed(now_ms, p.turn_started), SECONDARY),
+        State::WaitingPermission => (if p.pending.is_some() { "Разрешение" } else { "В терминале" }.to_string(), ORANGE),
+        State::WaitingInput => ("Ждёт тебя".to_string(), SECONDARY),
+        State::Error => ("Ошибка".to_string(), RED),
+        _ => (String::new(), SECONDARY),
+    }
+}
+
+/// The round badge with the number of sessions, by the width of its text.
+fn badge_width(text_w: f64) -> f64 {
+    (text_w + 10.0).max(18.0)
+}
+
 fn one_line(s: &str) -> String {
     s.split(['\n', '\r', '\t']).map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")
 }
@@ -371,8 +391,18 @@ impl Feature for AgentsFeature {
         true
     }
 
+    /// Hugs the name and what is on the right: a short name leaves no hole in the middle.
     fn compact_width(&self) -> f64 {
-        320.0
+        let Some(p) = self.hub.primary() else { return 140.0 };
+        let m = self.ctx.measure();
+        // every digit as wide as «0»: the shape does not twitch each second
+        let steady: String = compact_label(p, now_ms()).0.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
+        let label = if steady.is_empty() { 0.0 } else { m.text_width(&steady, Font::Body) + 2.0 };
+        let n = self.hub.sessions().len();
+        let badge = if n > 1 { badge_width(m.text_width(&n.to_string(), Font::Caption) + 1.0) + 8.0 } else { 0.0 };
+        let right = label + badge;
+        let name = (m.text_width(&p.project(), Font::Body) + 2.0).min(COMPACT_NAME_MAX);
+        38.0 + name + if right > 0.0 { COMPACT_GAP + right } else { 0.0 } + 14.0
     }
 
     fn page_height(&self) -> f64 {
@@ -386,13 +416,7 @@ impl Feature for AgentsFeature {
         glyph(d, p.provider, p.state.working(), left.x + 14.0, cy, 16.0);
         state_badge(d, p.state, left.x + 14.0, cy, 16.0);
         let mut x = right.right() - 14.0;
-        let (label, c) = match p.state {
-            State::Thinking | State::RunningTool => (elapsed(d.now_ms, p.turn_started), SECONDARY),
-            State::WaitingPermission => (if p.pending.is_some() { "Разрешение" } else { "В терминале" }.to_string(), ORANGE),
-            State::WaitingInput => ("Ждёт тебя".to_string(), SECONDARY),
-            State::Error => ("Ошибка".to_string(), RED),
-            _ => (String::new(), SECONDARY),
-        };
+        let (label, c) = compact_label(p, d.now_ms);
         if !label.is_empty() {
             let w = d.text_width(&label, Font::Body) + 2.0;
             x -= w;
@@ -402,14 +426,14 @@ impl Feature for AgentsFeature {
         if n > 1 {
             let text = n.to_string();
             let text_w = d.text_width(&text, Font::Caption) + 1.0;
-            let w = (text_w + 10.0).max(18.0);
+            let w = badge_width(text_w);
             x -= w + 8.0;
             let r = Rect { x, y: cy - 9.0, w, h: 18.0 };
             d.round(r, 9.0, BUTTON_FILL);
             d.text(&text, Font::Caption, Rect { x: x + (w - text_w) / 2.0, w: text_w, ..r }, WHITE);
         }
         let name_x = left.x + 38.0;
-        d.text(&p.project(), Font::Body, Rect { x: name_x, y: cy - 10.0, w: (x - 8.0 - name_x).clamp(0.0, 170.0), h: 20.0 }, WHITE);
+        d.text(&p.project(), Font::Body, Rect { x: name_x, y: cy - 10.0, w: (x - 8.0 - name_x).clamp(0.0, COMPACT_NAME_MAX), h: 20.0 }, WHITE);
     }
 
     fn draw_peek(&mut self, d: &mut Draw, r: Rect, payload: &PeekPayload) {
@@ -675,6 +699,28 @@ mod tests {
             f.tick(Instant::now());
             assert_eq!(window(), want, "approval_timeout_sec = {set}");
         }
+    }
+
+    #[test]
+    fn compact_hugs_a_short_name_and_stops_growing_at_a_long_one() {
+        let dir = temp("compact-width");
+        let paths = AppPaths::new(Some(&dir), Some(&dir.join("claude.json")), Some(&dir.join("codex")));
+        let store = SettingsStore::new(paths.settings_file.clone());
+        let (poster, _jobs) = Poster::channel();
+        let mut f = AgentsFeature::new(&FeatureCtx::new(paths, AppArgs::default(), AppSettings::default(), store, poster));
+        let mut width = |name: &str, ago_s: i64| {
+            f.hub = Hub::default();
+            let at = now_ms() - ago_s * 1000;
+            f.hub.apply(Event { provider: Provider::Claude, session: "s".into(), kind: EventKind::PromptSubmitted, at, cwd: Some(format!("C:\\{name}")), tool: None, action: None, message: None });
+            f.compact_width()
+        };
+        let short = width("api", 32);
+        assert!(short < 160.0, "no hole in the middle: {short}");
+        assert_eq!(short, width("api", 41), "steady from second to second");
+        assert!(width("Vizrano-ai-flow", 32) > short);
+        let long = width(&"w".repeat(40), 32);
+        assert_eq!(long, width(&"w".repeat(80), 32), "a long name is cut");
+        assert!(long < 320.0);
     }
 
     fn shown_at_t0() -> (FullClick, Instant) {

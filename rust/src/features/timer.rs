@@ -336,7 +336,7 @@ impl Feature for TimerFeature {
     }
 
     fn compact_width(&self) -> f64 {
-        220.0
+        140.0
     }
 
     fn page_height(&self) -> f64 {
