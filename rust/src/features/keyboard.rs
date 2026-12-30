@@ -48,7 +48,7 @@ fn layout(code: &str, name: &str) -> Hud {
 }
 
 fn caps(on: bool) -> Hud {
-    Hud { glyph: ICON, accent: if on { ORANGE } else { BLUE }, title: (if on { "Caps Lock вкл" } else { "Caps Lock выкл" }).into(), subtitle: None }
+    Hud { glyph: ICON, accent: if on { ORANGE } else { BLUE }, title: (if on { "Caps Lock включён" } else { "Caps Lock выключен" }).into(), subtitle: None }
 }
 
 /// Language id of the foreground window's keyboard layout; 0 without a foreground window.

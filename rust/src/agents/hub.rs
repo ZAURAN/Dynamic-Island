@@ -254,6 +254,15 @@ impl Hub {
                 if new_turn {
                     s.turn_started = e.at;
                 }
+                // The tool ran, so its request was answered elsewhere (app, terminal) while the hook still waits.
+                // ponytail: matched by tool name; a parallel call of the same tool may release it early.
+                let answered: Vec<u64> = self.waiting.iter()
+                    .filter(|w| w.key == key && e.tool.as_deref() == Some(w.request.tool.as_str()))
+                    .map(|w| w.request.request_id).collect();
+                for id in answered {
+                    self.resolve(id, Decision::Terminal);
+                }
+                let s = &mut self.sessions[i];
                 if s.pending.is_none() {
                     s.state = State::Thinking;
                 }
@@ -728,6 +737,18 @@ mod tests {
         send(&mut h, "a", Kind::Stopped, 2.0);
         assert_eq!(rx.try_recv(), Ok(Decision::Terminal));
         assert_eq!((only(&h).state, only(&h).pending.is_none()), (State::Done, true));
+    }
+
+    #[test]
+    fn tool_finished_releases_a_request_answered_outside_the_island() {
+        let mut h = Hub::default();
+        let rx = ask(&mut h, perm("a", 1));
+        h.apply(Event { tool: Some("Read".into()), ..ev("a", Kind::ToolFinished, 1.0, None) });
+        assert!(rx.try_recv().is_err(), "another tool finishing says nothing about this request");
+        assert_eq!(only(&h).pending.as_ref().map(|p| p.request_id), Some(1));
+        h.apply(Event { tool: Some("Bash".into()), ..ev("a", Kind::ToolFinished, 2.0, None) });
+        assert_eq!(rx.try_recv(), Ok(Decision::Terminal), "answered in the app or terminal: the card goes away");
+        assert_eq!((only(&h).state, only(&h).pending.is_none()), (State::Thinking, true));
     }
 
     #[test]

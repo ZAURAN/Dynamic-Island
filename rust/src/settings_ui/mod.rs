@@ -21,15 +21,15 @@ use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_D
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, InvalidateRect, MonitorFromPoint, ScreenToClient, ValidateRect, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_SHIFT, VK_TAB};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const PERSONALIZE_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 const FRAME_TIMER: usize = 1;
 const POLL_TIMER: usize = 2;
 /// Window size in DIP, as the C# window's (outer).
-const SIZE: (f64, f64) = (520.0, 720.0);
-const MIN_SIZE: (f64, f64) = (440.0, 420.0);
+const SIZE: (f64, f64) = (760.0, 640.0);
+const MIN_SIZE: (f64, f64) = (620.0, 420.0);
 /// The swap chain grows in steps, so a drag-resize rarely recreates it.
 const BUFFER_STEP: u32 = 256;
 
@@ -220,6 +220,11 @@ impl SettingsWindow {
             WM_MOUSEWHEEL => self.ui.wheel(((w.0 >> 16) & 0xFFFF) as i16 as f64),
             WM_KEYDOWN => {
                 let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                if w.0 as u32 == VK_TAB.0 as u32 && unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 {
+                    self.ui.cycle(shift); // Ctrl+Tab: the next section, as in every tabbed Windows window
+                    self.after_input();
+                    return (Some(LRESULT(0)), None);
+                }
                 let (used, c) = self.ui.key(w.0 as u32, shift);
                 cmd = c;
                 if !used {
@@ -325,25 +330,32 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     }
 }
 
-/// The whole page, light or dark, `width` DIP wide at 1×: top-down BGRA pixels and the height.
-fn render(light: bool, width: u32) -> Result<(Vec<u8>, u32)> {
+/// Section `tab` of the window, light or dark, `width` DIP wide at 1× and as tall as the window or the section:
+/// top-down BGRA pixels and the height.
+fn render(light: bool, width: u32, tab: usize) -> Result<(Vec<u8>, u32)> {
     let mut ui = Ui::new(Inputs::sample(), light, Rc::new(Measure::new()), width as f64, 4000.0, true);
-    let h = ui.content_height().ceil();
+    ui.select(tab);
+    let h = ui.content_height().max(SIZE.1).ceil();
     ui.resize(width as f64, h);
     let pixels = render_to_bitmap(width, h as u32, 1.0, |p| p.frame(ui.palette().window, 0.0, |d| ui.paint(d)))?;
     Ok((pixels, h as u32))
 }
 
-/// `--shot <png> settings | settings-dark`: the page off screen, 504 DIP wide (the C# window's client); None for
-/// another scene.
+/// `--shot <png> settings[-dark][-N]`: section N (1-4, default 1) of the window off screen, as wide as it opens;
+/// None for another scene.
 pub fn shot(path: &Path, scene: &str) -> Option<i32> {
-    let light = match scene {
-        "settings" | "settings-light" => true,
-        "settings-dark" => false,
+    let rest = scene.strip_prefix("settings")?;
+    let (rest, tab) = match rest.rsplit_once('-').map(|(a, n)| (a, n.parse::<usize>())) {
+        Some((a, Ok(n))) if (1..=4).contains(&n) => (a, n - 1),
+        _ => (rest, 0),
+    };
+    let light = match rest {
+        "" | "-light" => true,
+        "-dark" => false,
         _ => return None,
     };
-    const WIDTH: u32 = 504;
-    let done = render(light, WIDTH).and_then(|(px, h)| std::fs::write(path, crate::ui::shot::png(WIDTH, h, &px)).map_err(|e| error(e.to_string())));
+    const WIDTH: u32 = SIZE.0 as u32;
+    let done = render(light, WIDTH, tab).and_then(|(px, h)| std::fs::write(path, crate::ui::shot::png(WIDTH, h, &px)).map_err(|e| error(e.to_string())));
     Some(match done {
         Ok(()) => 0,
         Err(e) => {
@@ -376,15 +388,16 @@ mod tests {
     #[test]
     fn light_and_dark_pages_render_with_their_window_and_card_colors() {
         for (light, p) in [(true, &page::LIGHT), (false, &page::DARK)] {
-            let (px, h) = render(light, 504).unwrap();
-            assert!(h > 1000, "the whole page: {h}");
+            let (px, h) = render(light, 760, 0).unwrap();
+            assert!(h >= 640, "the window's height: {h}");
             let at = |x: usize, y: usize| {
-                let i = (y * 504 + x) * 4;
+                let i = (y * 760 + x) * 4;
                 (px[i + 2], px[i + 1], px[i])
             };
             let rgb = |c: crate::ui::render::Rgba| ((c.0 * 255.0).round() as u8, (c.1 * 255.0).round() as u8, (c.2 * 255.0).round() as u8);
             assert_eq!(at(2, 2), rgb(p.window), "window background");
-            assert_eq!(at(30, 120), rgb(p.card), "inside the first card");
+            assert_eq!(at(page::SIDE as usize + 12, 600), rgb(p.sheet), "on the sheet, below the card");
+            assert_eq!(at(page::SIDE as usize + 40, 120), rgb(p.card), "inside the section's card");
         }
     }
 }

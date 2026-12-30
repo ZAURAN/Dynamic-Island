@@ -1,4 +1,4 @@
-//! Dynamic Island for Windows: the island at the top of the screen — music, AI agents, chat, timer, shelf, HUDs.
+//! Dynamic Island for Windows: the island at the top of the screen — music, AI agents, chat, timer, HUDs.
 //! `main.rs` is the entry; everything else lives here so tests reach it.
 
 pub mod agents;

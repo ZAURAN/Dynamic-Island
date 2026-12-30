@@ -354,10 +354,7 @@ impl Feature for TimerFeature {
     fn draw_peek(&mut self, d: &mut Draw, r: Rect, payload: &PeekPayload) {
         let cy = r.cy();
         let badge = Rect::new(r.x + 18.0, cy - 22.0, 44.0, 44.0);
-        // the badge glows orange 0.25 ↔ 0.95 every half second (C# DropShadow, sine ease)
-        let glow = 0.25 + 0.7 * (0.5 - 0.5 * (std::f64::consts::PI * d.clock / 0.5).cos());
-        d.glow(badge, 22.0, 10.0, (ORANGE.0, ORANGE.1, ORANGE.2, 0.3 * glow as f32));
-        widgets::circle(d, badge.x, cy, 44.0, ORANGE);
+        widgets::circle(d, badge.x, cy, 44.0);
         d.icon(ICON_BELL, 44.0 * 0.45, badge, ORANGE);
         let length = payload.get::<Duration>().map(|&l| describe(l)).unwrap_or_default();
         widgets::peek_texts(d, r.x + 74.0, r.right(), cy, "Время вышло", &format!("Таймер · {length}"), SECONDARY);

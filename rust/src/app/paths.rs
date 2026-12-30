@@ -12,7 +12,6 @@ pub struct AppPaths {
     pub logs_dir: PathBuf,
     pub chat_workspace: PathBuf,
     pub settings_file: PathBuf,
-    pub shelf_file: PathBuf,
     /// `--claude-settings` or `%USERPROFILE%\.claude\settings.json`.
     pub claude_settings: PathBuf,
     /// `--codex-home`, else `CODEX_HOME`, else `%USERPROFILE%\.codex`.
@@ -41,7 +40,6 @@ impl AppPaths {
             logs_dir: local.join("logs"),
             chat_workspace: local.join("chat-workspace"),
             settings_file: data.join("settings.json"),
-            shelf_file: data.join("shelf.json"),
             claude_settings: claude_settings.map_or_else(|| home.join(".claude").join("settings.json"), absolute),
             codex_home: codex_home.map(absolute).or(codex_env.map(PathBuf::from)).unwrap_or_else(|| home.join(".codex")),
             data_dir: data,
@@ -90,7 +88,6 @@ mod tests {
         assert!(p.sandboxed);
         assert_eq!(p.local_dir, Path::new("E:\\sb\\data\\local"));
         assert_eq!(p.logs_dir, Path::new("E:\\sb\\data\\local\\logs"));
-        assert_eq!(p.shelf_file, Path::new("E:\\sb\\data\\shelf.json"));
         assert_eq!((p.claude_settings.as_path(), p.codex_home.as_path()), (Path::new("E:\\sb\\c.json"), Path::new("E:\\sb\\codex")));
     }
 }

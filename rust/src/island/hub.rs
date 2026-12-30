@@ -112,7 +112,7 @@ impl ActivityHub {
         self.requested_page.take()
     }
 
-    /// `kind` keeps the expanded island open (chat typing, a shelf drag, demos) until it unpins; pins of different
+    /// `kind` keeps the expanded island open (chat typing, a file drag, demos) until it unpins; pins of different
     /// kinds don't undo each other. C# `SetPinned`.
     pub fn set_pinned(&mut self, kind: Kind, pinned: bool) {
         let changed = if pinned { self.pinned.insert(kind) } else { self.pinned.remove(&kind) };
@@ -246,8 +246,8 @@ mod tests {
     fn pins_of_different_kinds_do_not_undo_each_other() {
         let mut hub = ActivityHub::default();
         hub.set_pinned(Kind::Chat, true);
-        hub.set_pinned(Kind::Shelf, true);
-        hub.set_pinned(Kind::Shelf, false);
+        hub.set_pinned(Kind::Timer, true);
+        hub.set_pinned(Kind::Timer, false);
         assert!(hub.pinned(), "the chat still holds it");
         hub.set_pinned(Kind::Chat, false);
         assert!(!hub.pinned());

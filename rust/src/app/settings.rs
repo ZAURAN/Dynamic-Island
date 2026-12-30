@@ -71,19 +71,39 @@ pub struct FeatureToggles {
     pub agents: bool,
     pub chat: bool,
     pub timer: bool,
-    pub shelf: bool,
     pub volume_hud: bool,
     pub battery: bool,
     pub keyboard: bool,
     pub privacy: bool,
     pub downloads: bool,
+    // not C# fields: written only when switched from the default, so a C# file rewrites unchanged
+    #[serde(skip_serializing_if = "is_true")]
+    pub network: bool,
+    #[serde(skip_serializing_if = "is_true")]
+    pub headphones: bool,
+    #[serde(skip_serializing_if = "is_true")]
+    pub brightness: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
 impl Default for FeatureToggles {
     fn default() -> Self {
-        Self { media: true, agents: true, chat: true, timer: true, shelf: true, volume_hud: true, battery: true, keyboard: true, privacy: true, downloads: true, extra: Map::new() }
+        Self {
+            media: true,
+            agents: true,
+            chat: true,
+            timer: true,
+            volume_hud: true,
+            battery: true,
+            keyboard: true,
+            privacy: true,
+            downloads: true,
+            network: true,
+            headphones: true,
+            brightness: true,
+            extra: Map::new(),
+        }
     }
 }
 
@@ -95,12 +115,14 @@ impl FeatureToggles {
             Kind::Agents => self.agents,
             Kind::Chat => self.chat,
             Kind::Timer => self.timer,
-            Kind::Shelf => self.shelf,
             Kind::Volume => self.volume_hud,
             Kind::Battery => self.battery,
             Kind::Keyboard => self.keyboard,
             Kind::Privacy => self.privacy,
             Kind::Downloads => self.downloads,
+            Kind::Network => self.network,
+            Kind::Headphones => self.headphones,
+            Kind::Brightness => self.brightness,
             Kind::Onboarding => true,
         }
     }
@@ -111,12 +133,14 @@ impl FeatureToggles {
             Kind::Agents => &mut self.agents,
             Kind::Chat => &mut self.chat,
             Kind::Timer => &mut self.timer,
-            Kind::Shelf => &mut self.shelf,
             Kind::Volume => &mut self.volume_hud,
             Kind::Battery => &mut self.battery,
             Kind::Keyboard => &mut self.keyboard,
             Kind::Privacy => &mut self.privacy,
             Kind::Downloads => &mut self.downloads,
+            Kind::Network => &mut self.network,
+            Kind::Headphones => &mut self.headphones,
+            Kind::Brightness => &mut self.brightness,
             Kind::Onboarding => return,
         };
         *field = on;
@@ -209,6 +233,10 @@ impl AppSettings {
         self.hook_token = bytes.iter().map(|b| format!("{b:02x}")).collect();
         true
     }
+}
+
+fn is_true(on: &bool) -> bool {
+    *on
 }
 
 fn is_one(k: &f64) -> bool {
@@ -344,7 +372,6 @@ mod tests {
     "agents": true,
     "chat": false,
     "timer": true,
-    "shelf": true,
     "volumeHud": false,
     "battery": true,
     "keyboard": true,
@@ -431,7 +458,7 @@ mod tests {
         let store = SettingsStore::new(&f);
         let mut s = store.load();
         assert_eq!((s.idle_style, s.chat_hotkey_combo.as_str(), s.hook_port, s.approval_timeout_sec), (IdleStyle::Hidden, "Ctrl+Alt+Space", 48000, 120));
-        assert!(!s.features.media && !s.features.shelf && !s.features.keyboard && s.codex_approvals_connected && !s.approvals_in_island);
+        assert!(!s.features.media && s.features.extra["shelf"] == false && !s.features.keyboard && s.codex_approvals_connected && !s.approvals_in_island);
         store.save(&mut s).unwrap();
         let back: Value = serde_json::from_str(&fs::read_to_string(&f).unwrap()).unwrap();
         assert_eq!(back, serde_json::from_str::<Value>(CSHARP).unwrap());
@@ -453,6 +480,23 @@ mod tests {
         let text = fs::read_to_string(&f).unwrap();
         assert_eq!(text.to_lowercase().matches("\"hooktoken\"").count(), 1, "one token key: {text}");
         assert!(!text.contains("HookToken") && !text.contains("IDLESTYLE") && !text.contains("\"Features\""));
+    }
+
+    #[test]
+    fn new_features_are_on_by_default_and_stay_out_of_the_file_until_switched_off() {
+        let d = temp("new-features");
+        let f = d.join("settings.json");
+        let store = SettingsStore::new(&f);
+        let mut s = store.load();
+        for kind in [Kind::Network, Kind::Headphones, Kind::Brightness] {
+            assert!(s.features.is_enabled(kind), "{kind:?}");
+        }
+        assert!(!fs::read_to_string(&f).unwrap().contains("network"));
+        s.features.set(Kind::Network, false);
+        store.save(&mut s).unwrap();
+        assert!(fs::read_to_string(&f).unwrap().contains("\"network\": false"));
+        let back = store.load().features;
+        assert!(!back.network && back.headphones && back.brightness);
     }
 
     #[test]

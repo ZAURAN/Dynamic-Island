@@ -14,7 +14,6 @@ pub enum Kind {
     Media,
     Agents,
     Timer,
-    Shelf,
     Chat,
     Volume,
     Battery,
@@ -22,6 +21,10 @@ pub enum Kind {
     Privacy,
     Onboarding,
     Downloads,
+    // not in C#
+    Network,
+    Headphones,
+    Brightness,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

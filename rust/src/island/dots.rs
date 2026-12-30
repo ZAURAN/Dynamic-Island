@@ -50,11 +50,12 @@ pub fn content(size: IslandSize, center_x: f64, reserve: f64) -> Box {
     Box { left: center_x - size.w / 2.0 + reserve, top: 0.0, right: center_x + size.w / 2.0 - reserve, bottom: size.h }
 }
 
-/// The dots themselves (each `DOT` wide, `STEP` apart), vertically centered on the first 36 DIP of the shape.
+/// The dots themselves (each `DOT` wide, `STEP` apart), vertically centered on the shape up to a peek's height:
+/// mid-height of a compact or a peek (not up in a peek's rounded corner), level with the tabs of an open island.
 pub fn dots(size: IslandSize, center_x: f64, mic: bool, cam: bool, reserve: f64) -> Box {
     let (w, right) = (count(mic, cam) as f64 * STEP, center_x + size.w / 2.0);
     let left = if reserve > 0.0 { right - reserve + PAD / 2.0 } else { right - 12.0 - w };
-    let top = (size.h.min(36.0) - DOT) / 2.0;
+    let top = (size.h.min(super::layout::PEEK.h) - DOT) / 2.0;
     Box { left, top, right: left + w, bottom: top + DOT }
 }
 

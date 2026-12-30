@@ -11,9 +11,9 @@
 |---------|------------|
 | `cargo build --manifest-path rust/Cargo.toml` | debug-сборка → `rust\target\debug\DynamicIsland.exe` |
 | `cargo build --release --manifest-path rust/Cargo.toml` | release-сборка → `rust\target\release\DynamicIsland.exe` |
-| `cargo test --manifest-path rust/Cargo.toml` | все тесты (338 passed, 1 ignored); единая проверка «готово» вместе с release-сборкой |
+| `cargo test --manifest-path rust/Cargo.toml` | все тесты (331 passed, 1 ignored); единая проверка «готово» вместе с release-сборкой |
 | `cargo test --manifest-path rust/Cargo.toml agents::hub` | тесты одного модуля (путь модуля вместо `agents::hub`) |
-| `rust\target\debug\DynamicIsland.exe --shot <абсолютный-путь>.png <сцена>` | снимок сцены вне экрана (2×, фон #5B6B8C); `<сцена>@1.2` — масштаб, `notch:<сцена>` — форма «Монобровь», `<сцена>~0,100,250` — серия кадров перехода; сцены — `rust/src/demo.rs` (`ALL`, `SHELL`) и `settings` / `settings-dark` |
+| `rust\target\debug\DynamicIsland.exe --shot <абсолютный-путь>.png <сцена>` | снимок сцены вне экрана (2×, фон #5B6B8C); `<сцена>@1.2` — масштаб, `notch:<сцена>` — форма «Монобровь», `<сцена>~0,100,250` — серия кадров перехода; сцены — `rust/src/demo.rs` (`ALL`, `SHELL`) и `settings` / `settings-dark` (раздел настроек: `settings-3`, `settings-dark-2`, 1–4) |
 | `powershell -ExecutionPolicy Bypass -File tools\shot.ps1 -Scenario media-expanded -OffScreen` | то же через скрипт; без `-OffScreen` — снимок настоящего экрана (`--demo`), `-Out`, `-Count`, `-IntervalMs`, `-Exe` |
 | `powershell -ExecutionPolicy Bypass -File tools\shot.ps1 -Scenario tour -OffScreen -Out shots\tour.png` | весь демо-тур одной картинкой (`shots/` в `.gitignore`) |
 | `rust\target\debug\DynamicIsland.exe --data-dir <tmp>\data --claude-settings <tmp>\claude\settings.json --codex-home <tmp>\codex --port <свободный> --connect-claude` | песочница с настоящим Claude Code; затем `claude -p "<промпт>" --settings <tmp>\claude\settings.json` в отдельной папке — в `<tmp>\data\local\logs\island.log` события `hook Claude SessionStart` / `PromptSubmitted` / `Stopped` |
@@ -46,6 +46,7 @@
 - `Ctrl+Alt+Space` на этой машине занят Claude Desktop; чат берёт запасное сочетание из `rust/src/chat/hotkey.rs` (`ALL`).
 - Команда хука Codex на Windows — `cmd.exe /d /c "… & exit /b 0"`, не `; exit 0` (`rust/src/agents/codex.rs`); у Claude как раз `; exit 0` (`agents/hooks.rs`). Хуки пишутся байт-в-байт как C#.
 - `TMP`/`TEMP` с кириллицей в пути роняют сборку и тесты чата; при нехватке места на `C:` ставь `TMP`/`TEMP` на ASCII-папку на `E:`.
+- `GetPlaybackInfo` и `GetTimelineProperties` — только внутри событий сессии (`media/session.rs`, `Live`): вызов из другого потока в момент смены роняет процесс, `0xc0000374`, в логе ничего; снимок памяти — `%LOCALAPPDATA%\CrashDumps`.
 - Паника вишки ловится `features::guard` и пишется в лог; в release `panic = "unwind"` — не меняй на `abort`.
 - Кадры идут только пока что-то движется (поток `DwmFlush`); размер острова — `islandScale` в `settings.json`, размеры — только `island/layout.rs`.
 
