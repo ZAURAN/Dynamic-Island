@@ -459,9 +459,9 @@ impl Island {
             self.set_click_through(!inside);
             let area = if inside { self.stage.area_at(x, y) } else { None };
             self.track_over(area, reg);
-            let hot = self.stage.tab_at(x, y);
-            if hot != self.stage.hot_tab {
-                self.stage.hot_tab = hot;
+            let hot = (self.stage.tab_at(x, y), self.stage.gear_at(x, y));
+            if hot != (self.stage.hot_tab, self.stage.hot_gear) {
+                (self.stage.hot_tab, self.stage.hot_gear) = hot;
                 self.dirty = true;
             }
             if self.stage.on_cursor(x, y, reg, ctx, now) {
@@ -629,6 +629,11 @@ impl Island {
         }
         if let Some(kind) = self.stage.tab_at(x, y) {
             self.stage.select(kind);
+            return;
+        }
+        if self.stage.gear_at(x, y) {
+            self.stage.collapse(); // out of the way of the settings window
+            ctx.post(Box::new(|app| app.open_settings()));
             return;
         }
         let handled = self.stage.area_at(x, y).is_some_and(|(kind, area, pos)| Self::send(reg, kind, area, PointerKind::Up, pos));

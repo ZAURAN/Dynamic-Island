@@ -3,7 +3,7 @@
 //! privacy dots. `ui::window` feeds it input and frames; `--shot` settles it and paints once. UI thread only.
 //! Coordinates are island units (`island::layout`): the window renders a unit as `islandScale` DIP.
 
-use super::render::{scale_about, Draw, Font, Point, Rect, Recorded};
+use super::render::{scale_about, Draw, Font, Point, Rect, Recorded, Rgba};
 use super::widgets::{BLACK, BUTTON_FILL, GREEN, ORANGE, SECONDARY, WHITE};
 use crate::app::settings::{IdleStyle, IslandShape};
 use crate::features::{guard, Area, FeatureCtx, Registry};
@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 /// Left/right/bottom padding of the expanded panel; pages are 560 − 2 × 20 = 520 DIP wide.
 pub const PAGE_PADDING: f64 = 20.0;
 pub const TAB_STRIP_H: f64 = 30.0;
+/// A tab or the gear under the cursor.
+const HOVER_FILL: Rgba = (0x76 as f32 / 255.0, 0x76 as f32 / 255.0, 0x80 as f32 / 255.0, 0x29 as f32 / 255.0);
 pub const CENTER_X: f64 = WINDOW_W / 2.0;
 /// How far down from the monitor top a foreground window counts as under the island: the gap plus the compact height.
 pub const TUCK_PROBE_H: f64 = TOP_GAP + 36.0;
@@ -135,6 +137,9 @@ pub struct Stage {
     tabs: Vec<(Kind, Rect)>,
     /// The tab under the cursor (hover fill).
     pub hot_tab: Option<Kind>,
+    /// «Настройки» at the right end of the tab strip.
+    gear: Option<Rect>,
+    pub hot_gear: bool,
     pub reduced: bool,
 }
 
@@ -177,6 +182,8 @@ impl Stage {
             hub_changes: u64::MAX,
             tabs: Vec::new(),
             hot_tab: None,
+            gear: None,
+            hot_gear: false,
             reduced,
         }
     }
@@ -408,6 +415,10 @@ impl Stage {
             return None;
         }
         self.tabs.iter().find(|(_, r)| r.contains(x, y)).map(|t| t.0)
+    }
+
+    pub fn gear_at(&self, x: f64, y: f64) -> bool {
+        self.visual().mode == IslandMode::Expanded && self.gear.is_some_and(|r| r.contains(x, y))
     }
 
     /// The feature area under a window point, with the point in that area's local coordinates.
@@ -674,6 +685,7 @@ impl Stage {
         d.set_origin(0.0, 0.0);
         d.alpha = 1.0;
         self.tabs.clear();
+        self.gear = None;
         if let Some(c) = self.outline() {
             let rect = Rect::new(c.left, gap + c.top, c.w, c.h);
             let glow = self.glow(now);
@@ -775,7 +787,7 @@ impl Stage {
             if on {
                 d.round(tab, TAB_STRIP_H / 2.0, BUTTON_FILL);
             } else if self.hot_tab == Some(kind) {
-                d.round(tab, TAB_STRIP_H / 2.0, (0x76 as f32 / 255.0, 0x76 as f32 / 255.0, 0x80 as f32 / 255.0, 0x29 as f32 / 255.0));
+                d.round(tab, TAB_STRIP_H / 2.0, HOVER_FILL);
             }
             let c = if on { WHITE } else { SECONDARY };
             d.icon(glyph, 14.0, Rect::new(x + 11.0, y, 15.0, TAB_STRIP_H), c);
@@ -784,6 +796,14 @@ impl Stage {
                 self.tabs.push((kind, tab));
             }
             x += w + 4.0;
+        }
+        let gear = Rect::new(r.right() - PAGE_PADDING - TAB_STRIP_H, y, TAB_STRIP_H, TAB_STRIP_H);
+        if self.hot_gear {
+            d.round(gear, TAB_STRIP_H / 2.0, HOVER_FILL);
+        }
+        d.icon("\u{E713}", 15.0, gear, if self.hot_gear { WHITE } else { SECONDARY });
+        if current {
+            self.gear = Some(gear);
         }
     }
 
@@ -979,6 +999,23 @@ mod tests {
         settle(&mut s, &mut now);
         assert!((s.gap() - 8.0).abs() < 0.02);
         assert!(!s.shape_contains(CENTER_X - 279.5, 8.5), "rounded again");
+    }
+
+    #[test]
+    fn the_gear_sits_right_of_every_tab_and_only_in_the_open_panel() {
+        let (mut s, mut reg, ctx, _tmp) = setup("gear");
+        let mut now = Instant::now();
+        s.expand_to(Kind::Agents, now);
+        s.sync(&mut reg, &ctx, false, now);
+        settle(&mut s, &mut now);
+        crate::ui::render::render_to_bitmap(760, 468, 1.0, |p| p.frame(BLACK, 0.0, |d| s.paint(d, &mut reg, now))).unwrap();
+        let gear = s.gear.expect("drawn with the tabs");
+        let (x, y) = (gear.x + 15.0, gear.cy());
+        assert!(s.gear_at(x, y) && s.tab_at(x, y).is_none() && s.area_at(x, y).is_none());
+        assert!(s.tabs.len() > 1 && s.tabs.iter().all(|t| t.1.right() < gear.x), "no tab runs under the gear");
+        s.collapse();
+        s.recompute(&mut reg, &ctx, false, now);
+        assert!(!s.gear_at(x, y), "gone with the panel");
     }
 
     #[test]
