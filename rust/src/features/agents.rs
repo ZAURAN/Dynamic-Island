@@ -7,7 +7,8 @@ use crate::agents::connections::{self, Agent, Connections};
 use crate::agents::hub::{AgentPeek, Decision, Event, Hub, Kind as EventKind, PeekOp, Permission, Provider, Session, State};
 use crate::agents::server::{self, now_ms, Inbound, Link};
 use crate::app::log;
-use crate::app::settings::IdleStyle;
+use crate::app::settings::{IdleStyle, IslandShape};
+use crate::island::layout::{notch_radius, PEEK};
 use crate::ui::render::{Draw, Font, Rect, Rgba};
 use crate::ui::widgets::{self, BUTTON_FILL, GRAY_TINT, GREEN, ORANGE, RED, SECONDARY, SEPARATOR, WHITE};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -393,9 +394,16 @@ impl Feature for AgentsFeature {
         match payload.get::<AgentPeek>() {
             Some(AgentPeek::Permission(p)) => {
                 let pulse = (0.675 + 0.325 * (std::f64::consts::PI * d.clock).cos()) as f32;
-                let radius = crate::island::layout::PEEK.r;
-                self.rim(d, r, radius, 3.5, 7.0, pulse * 0.22);
-                self.rim(d, r, radius, 1.0, 2.0, pulse);
+                let (rim, radius) = match self.ctx.settings().island_shape {
+                    IslandShape::Island => (r, PEEK.r),
+                    // the rounded top goes past the screen edge with the shape's own (`Capsule::hung`)
+                    IslandShape::Notch => {
+                        let radius = notch_radius(PEEK);
+                        (Rect { y: r.y - radius, h: r.h + radius, ..r }, radius)
+                    }
+                };
+                self.rim(d, rim, radius, 3.5, 7.0, pulse * 0.22);
+                self.rim(d, rim, radius, 1.0, 2.0, pulse);
                 glyph(d, p.provider, false, left + 18.0, 20.0, 16.0);
                 let project = self.hub.sessions().iter().find(|x| x.provider == p.provider && x.id == p.session).map_or(p.provider.name().to_string(), |x| x.project());
                 let project_w = d.text_width(&project, Font::PeekSub).min(130.0) + 2.0;

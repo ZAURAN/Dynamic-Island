@@ -1,14 +1,15 @@
 //! `--shot <file.png> <scene>`: the island of a demo scene rendered off screen (software rasterizer) into a PNG, the
 //! way the C# `DemoTourTests` render theirs: 2× scale, backdrop #5B6B8C, the middle 640 DIP of the window.
 //! `<scene>@<k>` renders at island size `k` (`islandScale`); `<scene>~<ms>,<ms>,…` settles the scene, opens the
-//! panel the way a hover does and renders those moments of the transition, stacked top to bottom. `tour` and
+//! panel the way a hover does and renders those moments of the transition, stacked top to bottom; `notch:<scene>` is
+//! the same in the «монобровь» shape. `tour` and
 //! `shape-tour` render every step, settled, stacked the same way.
 
 use super::render::{error, render_to_bitmap, Rgba};
 use super::stage::Stage;
 use crate::app::args::AppArgs;
 use crate::app::paths::AppPaths;
-use crate::app::settings::{AppSettings, SettingsStore};
+use crate::app::settings::{AppSettings, IslandShape, SettingsStore};
 use crate::app::ui_thread::Poster;
 use crate::demo;
 use crate::features::{FeatureCtx, Registry};
@@ -56,11 +57,16 @@ fn parse(spec: &str) -> (&str, f64, Vec<u32>) {
 }
 
 fn shot(path: &Path, spec: &str) -> windows::core::Result<()> {
+    let (shape, spec) = match spec.strip_prefix("notch:") {
+        Some(rest) => (IslandShape::Notch, rest),
+        None => (IslandShape::Island, spec),
+    };
     let (scene, k, times) = parse(spec);
     let dir = std::env::temp_dir().join(format!("DynamicIsland-shot-{}", std::process::id()));
     let paths = AppPaths::new(Some(&dir), Some(&dir.join("claude.json")), Some(&dir.join("codex")));
     let mut settings = AppSettings::default();
     demo::prepare_settings(scene, &mut settings);
+    settings.island_shape = shape;
     let args = AppArgs { shot: Some((path.to_path_buf(), scene.to_string())), ..Default::default() };
     let (poster, _jobs) = Poster::channel();
     let ctx = FeatureCtx::new(paths, args, settings.clone(), SettingsStore::new(dir.join("settings.json")), poster);
@@ -71,6 +77,7 @@ fn shot(path: &Path, spec: &str) -> windows::core::Result<()> {
     let mut stage = Stage::new(false);
     stage.set_idle_style(settings.idle_style);
     stage.set_scale(k);
+    stage.set_shape(shape);
     let mut now = Instant::now();
     stage.sync(&mut reg, &ctx, false, now);
     ctx.set_visual(stage.visual());

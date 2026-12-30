@@ -32,6 +32,11 @@ impl Capsule {
         let cy = y.clamp(self.top + self.r, self.bottom() - self.r);
         (x - cx).powi(2) + (y - cy).powi(2) <= self.r * self.r
     }
+
+    /// The «монобровь»: the rounded top slides up past the screen edge, so what stays visible has a flat top.
+    pub fn hung(self) -> Capsule {
+        Capsule { top: self.top - self.r, h: self.h + self.r, ..self }
+    }
 }
 
 /// The shape for `size` centered on `center_x` with its top at y = 0; None when it has collapsed to nothing.
@@ -71,6 +76,14 @@ mod tests {
         assert_eq!(bounds(g), (380.0 - 280.0, 0.0, 560.0, 300.0));
         assert!(!g.contains(380.0 - 280.0 + 5.0, 5.0), "inside the 36 DIP arc's cut-off");
         assert!(g.contains(380.0 - 280.0 + 36.0, 5.0));
+    }
+
+    #[test]
+    fn hung_from_the_edge_the_top_is_flat_and_the_bottom_stays_rounded() {
+        let g = build(IDLE_PILL, 380.0).unwrap().hung();
+        assert_eq!(g.bottom(), 30.0, "the visible height is the same");
+        assert!(g.contains(290.5, 0.5) && g.contains(469.5, 0.5), "square top corners");
+        assert!(!g.contains(290.5, 29.5) && !g.contains(469.5, 29.5), "rounded bottom corners");
     }
 
     #[test]

@@ -5,10 +5,10 @@
 
 use super::render::{scale_about, Draw, Font, Point, Rect, Recorded};
 use super::widgets::{BLACK, BUTTON_FILL, GREEN, ORANGE, SECONDARY, WHITE};
-use crate::app::settings::IdleStyle;
+use crate::app::settings::{IdleStyle, IslandShape};
 use crate::features::{guard, Area, FeatureCtx, Registry};
 use crate::island::dots;
-use crate::island::layout::{self, compact, IslandSize, BUBBLE_GAP, HOVER_MARGIN, IDLE_PILL, TOP_GAP, WINDOW_W};
+use crate::island::layout::{self, compact, IslandSize, BUBBLE_GAP, HOVER_MARGIN, IDLE_PILL, NOTCH_FLARE, TOP_GAP, WINDOW_W};
 use crate::island::motion::{Feel, HoverDwell, Spring};
 use crate::island::peek::PeekRequest;
 use crate::island::presenter::{compute, IslandVisual, PresenterInput};
@@ -101,7 +101,7 @@ pub struct Stage {
     bubble_x: Spring,
     bubble_scale: Spring,
     shadow: Spring,
-    /// Window top → shape top: `TOP_GAP`, or 0 for the sliver tucked over a maximized window's tabs.
+    /// Window top → shape top: `TOP_GAP`, or 0 for the «монобровь» and the sliver tucked over a maximized window's tabs.
     gap: Spring,
     alert: Spring,
     kick_at: Option<Instant>,
@@ -116,6 +116,7 @@ pub struct Stage {
     hidden_user: bool,
     tucked: bool,
     idle_style: IdleStyle,
+    shape: IslandShape,
     mic: bool,
     cam: bool,
     reserve: f64,
@@ -161,6 +162,7 @@ impl Stage {
             hidden_user: false,
             tucked: false,
             idle_style: IdleStyle::Pill,
+            shape: IslandShape::Island,
             mic: false,
             cam: false,
             reserve: 0.0,
@@ -287,6 +289,26 @@ impl Stage {
         std::mem::replace(&mut self.idle_style, style) != style
     }
 
+    /// «Форма острова»; the caller re-runs the layout.
+    pub fn set_shape(&mut self, shape: IslandShape) -> bool {
+        std::mem::replace(&mut self.shape, shape) != shape
+    }
+
+    fn is_notch(&self) -> bool {
+        self.shape == IslandShape::Notch
+    }
+
+    /// The gap when nothing tucks the island, in island units.
+    pub fn rest_gap(&self) -> f64 {
+        if self.is_notch() { 0.0 } else { layout::gap(self.scale) }
+    }
+
+    /// The figure as the springs have it now, in shape coordinates (y = 0 is `gap` below the window top).
+    fn outline(&self) -> Option<shape::Capsule> {
+        let c = shape::build(IslandSize { w: self.w.value, h: self.h.value, r: self.r.value }, CENTER_X)?;
+        Some(if self.is_notch() { c.hung() } else { c })
+    }
+
     /// «Вздрагивание» (timer done): the figure swells 1→1.04 three times and glows orange; again restarts it.
     pub fn alert(&mut self, now: Instant) {
         if !self.reduced {
@@ -371,8 +393,7 @@ impl Stage {
     }
 
     pub fn shape_contains(&self, x: f64, y: f64) -> bool {
-        let size = IslandSize { w: self.w.value, h: self.h.value, r: self.r.value };
-        shape::build(size, CENTER_X).is_some_and(|c| c.contains(x, y - self.gap.value))
+        self.outline().is_some_and(|c| c.contains(x, y - self.gap.value))
     }
 
     /// The bubble's activity when `(x, y)` is on it.
@@ -483,15 +504,15 @@ impl Stage {
         }
         self.w.target = v.size.w;
         self.h.target = v.size.h;
-        self.r.target = v.size.r;
+        self.r.target = if self.is_notch() { layout::notch_radius(v.size) } else { v.size.r };
         self.shadow.target = if v.mode == IslandMode::Expanded { 1.0 } else { 0.0 };
-        // the tucked sliver hugs the edge, clear of browser tabs
-        self.gap.target = if self.tucked && v.mode == IslandMode::Idle { 0.0 } else { layout::gap(self.scale) };
+        // the «монобровь» grows out of the edge; the tucked sliver hugs it, clear of browser tabs
+        self.gap.target = if self.tucked && v.mode == IslandMode::Idle { 0.0 } else { self.rest_gap() };
         let snap = prev.is_none() && !keep_tune;
         if snap {
             self.w.snap(v.size.w);
             self.h.snap(v.size.h);
-            self.r.snap(v.size.r);
+            self.r.snap(self.r.target);
             self.gap.snap(self.gap.target);
         }
         self.update_bubble(v);
@@ -510,7 +531,8 @@ impl Stage {
                 self.bubble_kind = Some(kind);
                 self.bubble_icon = Some(kind);
             }
-            self.bubble_x.target = right + BUBBLE_GAP + 18.0;
+            let flare = if self.is_notch() { NOTCH_FLARE } else { 0.0 };
+            self.bubble_x.target = right + flare + BUBBLE_GAP + 18.0;
             self.bubble_scale.target = 1.0;
         } else {
             self.bubble_kind = None;
@@ -646,13 +668,14 @@ impl Stage {
     /// Paints the island in window DIP (the window is cleared to transparent by the caller).
     pub fn paint(&mut self, d: &mut Draw, reg: &mut Registry, now: Instant) {
         let (w, h, gap) = (self.w.value.max(0.0), self.h.value, self.gap.value);
-        let alert = scale_about(self.alert.value, CENTER_X, gap + h.max(0.0) / 2.0);
+        // the «монобровь» swells from the edge it hangs on
+        let alert = scale_about(self.alert.value, CENTER_X, if self.is_notch() { 0.0 } else { gap + h.max(0.0) / 2.0 });
         d.set_base(alert);
         d.set_origin(0.0, 0.0);
         d.alpha = 1.0;
         self.tabs.clear();
-        if let Some(c) = shape::build(IslandSize { w, h, r: self.r.value }, CENTER_X) {
-            let rect = Rect::new(c.left, gap, c.w, c.h);
+        if let Some(c) = self.outline() {
+            let rect = Rect::new(c.left, gap + c.top, c.w, c.h);
             let glow = self.glow(now);
             if glow > 0.01 {
                 d.glow(rect, c.r, 26.0, (ORANGE.0, ORANGE.1, ORANGE.2, glow as f32));
@@ -669,6 +692,9 @@ impl Stage {
             d.set_origin(0.0, 0.0);
             d.alpha = 1.0;
             d.round(rect, c.r, BLACK);
+            if self.is_notch() {
+                self.paint_flares(d, c.left, c.right(), h);
+            }
             d.clip_round(rect, c.r, 1.0, |d| {
                 for ((l, look, current), rec) in layers.iter().zip(&recorded) {
                     match rec {
@@ -683,6 +709,19 @@ impl Stage {
         d.set_base(windows_numerics::Matrix3x2::identity());
         d.set_origin(0.0, 0.0);
         d.alpha = 1.0;
+    }
+
+    /// The concave corners where the «монобровь» meets the screen edge; they grow as it arrives there.
+    fn paint_flares(&self, d: &Draw, left: f64, right: f64, h: f64) {
+        // filled between the edge, the side and a quarter arc; 3 units into the body hide the seam
+        const RIGHT: &str = "M -3 0 L 24 0 C 10.75 0 0 10.75 0 24 L -3 24 Z";
+        const LEFT: &str = "M 27 0 L 0 0 C 13.25 0 24 10.75 24 24 L 27 24 Z";
+        let s = NOTCH_FLARE.min(h / 2.0) * (1.0 - self.gap.value / layout::gap(self.scale)).clamp(0.0, 1.0);
+        if s > 0.1 {
+            let y = self.gap.value + s / 2.0;
+            d.path(RIGHT, (right + s / 2.0, y), s, 0.0, BLACK);
+            d.path(LEFT, (left - s / 2.0, y), s, 0.0, BLACK);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -920,6 +959,26 @@ mod tests {
         assert!((0.01..7.99).contains(&s.gap()), "springs, does not jump: {}", s.gap());
         settle(&mut s, &mut now);
         assert!((s.gap() - 8.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn the_notch_hangs_on_the_edge_in_every_state_and_switches_back_live() {
+        let (mut s, mut reg, ctx, _tmp) = setup("notch");
+        let mut now = Instant::now();
+        s.set_shape(IslandShape::Notch);
+        s.sync(&mut reg, &ctx, false, now);
+        assert_eq!((s.gap(), s.r.value), (0.0, 10.0), "on the edge at once, tighter corners");
+        assert!(s.shape_contains(290.5, 0.5), "square top corner catches the mouse");
+        s.expand_to(Kind::Agents, now);
+        s.recompute(&mut reg, &ctx, false, now);
+        settle(&mut s, &mut now);
+        assert_eq!((s.visual().mode, s.gap()), (IslandMode::Expanded, 0.0));
+        s.set_shape(IslandShape::Island);
+        s.recompute(&mut reg, &ctx, false, now);
+        assert!(s.animating(now), "the change is animated, so it gets frames");
+        settle(&mut s, &mut now);
+        assert!((s.gap() - 8.0).abs() < 0.02);
+        assert!(!s.shape_contains(CENTER_X - 279.5, 8.5), "rounded again");
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! C# `SettingsWindow` / `SettingsPalette` / `ToggleSwitch` / `SegmentedControl` ones. Coordinates in DIP.
 
 use crate::agents::connections::{self, Agent, Connections, Status};
-use crate::app::settings::{AppSettings, ChatProvider, IdleStyle};
+use crate::app::settings::{AppSettings, ChatProvider, IdleStyle, IslandShape};
 use crate::chat::hotkey;
 use crate::features::FeatureCtx;
 use crate::island::motion::Spring;
@@ -74,6 +74,7 @@ pub enum Action {
     Monitor,
     HideInFullscreen,
     TuckOverWindows,
+    IslandShape,
     IdleStyle,
     IslandScale,
     Feature(Kind),
@@ -124,6 +125,7 @@ pub struct Section {
 }
 
 pub const IDLE_STYLES: &[&str] = &["Капсула", "Полоска", "Скрыт"];
+pub const SHAPES: &[&str] = &["Островок", "Монобровь"];
 pub const SIZES: &[&str] = &["Маленький", "Обычный", "Крупный"];
 /// «Размер острова» → `islandScale`.
 pub const SCALES: [f64; 3] = [0.85, 1.0, 1.2];
@@ -239,7 +241,7 @@ fn agent_rows(i: &Inputs, lines: &mut Vec<Line>) {
     }
 }
 
-/// The page's sections and rows, as C# `SettingsWindow.Rebuild` (+ «Размер острова»).
+/// The page's sections and rows, as C# `SettingsWindow.Rebuild` (+ «Форма острова», «Размер острова»).
 pub fn sections(i: &Inputs) -> Vec<Section> {
     let s = &i.settings;
     let f = &s.features;
@@ -264,6 +266,7 @@ pub fn sections(i: &Inputs) -> Vec<Section> {
                 row("Монитор", None, Action::Monitor, monitor_picker(i)),
                 row("Прятать в полноэкранных приложениях", Some("Игры, видео и презентации"), Action::HideInFullscreen, Ctl::Toggle(s.hide_in_fullscreen)),
                 row("Не закрывать вкладки браузера", Some("У развёрнутого окна остров сжимается в полоску"), Action::TuckOverWindows, Ctl::Toggle(s.tuck_over_windows)),
+                row("Форма острова", None, Action::IslandShape, Ctl::Segments(SHAPES, s.island_shape as usize, 210.0)),
                 row("Вид в простое", None, Action::IdleStyle, Ctl::Segments(IDLE_STYLES, s.idle_style as usize, 210.0)),
                 row("Размер острова", None, Action::IslandScale, Ctl::Segments(SIZES, scale_index(s.island_scale), 270.0)),
             ],
@@ -308,6 +311,7 @@ pub fn apply(ctx: &FeatureCtx, i: &Inputs, action: Action, v: usize) {
         Action::HideInFullscreen => s.hide_in_fullscreen = on,
         Action::TuckOverWindows => s.tuck_over_windows = on,
         Action::IdleStyle => s.idle_style = [IdleStyle::Pill, IdleStyle::Sliver, IdleStyle::Hidden][v.min(2)],
+        Action::IslandShape => s.island_shape = if v == 0 { IslandShape::Island } else { IslandShape::Notch },
         Action::IslandScale => s.island_scale = SCALES[v.min(2)],
         Action::Feature(kind) => s.features.set(kind, on),
         Action::ApprovalsInIsland => s.approvals_in_island = on,
@@ -1003,11 +1007,11 @@ mod tests {
         let rows = rows(&i);
         assert_eq!(rows.iter().filter(|r| matches!(r.ctl, Ctl::Toggle(_))).count(), 1 + 2 + 10 + 1 + 1, "autostart, fullscreen + tuck, 10 activities, approvals, hotkey");
         let segments: Vec<_> = rows.iter().filter_map(|r| if let Ctl::Segments(items, sel, _) = r.ctl { Some((items, sel)) } else { None }).collect();
-        assert_eq!(segments, [(IDLE_STYLES, 0), (SIZES, 1), (PROVIDERS, 0)]);
+        assert_eq!(segments, [(SHAPES, 0), (IDLE_STYLES, 0), (SIZES, 1), (PROVIDERS, 0)]);
         assert_eq!(IDLE_STYLES, ["Капсула", "Полоска", "Скрыт"]);
         assert_eq!(SIZES, ["Маленький", "Обычный", "Крупный"]);
         let labels: Vec<_> = rows.iter().map(|r| r.label.as_str()).collect();
-        for l in ["Запускать вместе с Windows", "Монитор", "Размер острова", "Загрузки", "Claude Code", "Codex", "Время на ответ", "Чат по умолчанию", "Сочетание"] {
+        for l in ["Запускать вместе с Windows", "Монитор", "Форма острова", "Размер острова", "Загрузки", "Claude Code", "Codex", "Время на ответ", "Чат по умолчанию", "Сочетание"] {
             assert!(labels.contains(&l), "{l}");
         }
         let codex = rows.iter().find(|r| r.label == "Codex").unwrap();
@@ -1041,6 +1045,19 @@ mod tests {
         apply(&ctx, &u.inputs, Action::IslandScale, 0);
         assert_eq!(store.load().island_scale, 0.85);
         assert_eq!((scale_index(0.85), scale_index(1.0), scale_index(1.2), scale_index(1.05)), (0, 1, 2, 1));
+    }
+
+    #[test]
+    fn island_shape_switches_to_the_notch_and_back() {
+        let (ctx, store) = ctx("shape");
+        let mut u = ui(Inputs::sample());
+        let w = u.control(Action::IslandShape).unwrap().rect.w;
+        let cmd = click(&mut u, Action::IslandShape, w / 4.0).unwrap();
+        assert_eq!(cmd, (Action::IslandShape, 1), "the right half is «Монобровь»");
+        apply(&ctx, &u.inputs, cmd.0, cmd.1);
+        assert_eq!(store.load().island_shape, IslandShape::Notch);
+        apply(&ctx, &u.inputs, Action::IslandShape, 0);
+        assert_eq!(store.load().island_shape, IslandShape::Island);
     }
 
     #[test]

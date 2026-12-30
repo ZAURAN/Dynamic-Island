@@ -20,6 +20,14 @@ pub enum IdleStyle {
     Hidden,
 }
 
+/// «Форма острова»: a capsule floating below the screen edge, or «монобровь» grown out of the edge like a MacBook's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum IslandShape {
+    #[default]
+    Island,
+    Notch,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub enum ChatProvider {
     #[default]
@@ -41,6 +49,12 @@ fn enum_value<'de, D: Deserializer<'de>, T: Copy>(d: D, all: &[(&str, T)]) -> Re
 impl<'de> Deserialize<'de> for IdleStyle {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         enum_value(d, &[("Pill", Self::Pill), ("Sliver", Self::Sliver), ("Hidden", Self::Hidden)])
+    }
+}
+
+impl<'de> Deserialize<'de> for IslandShape {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        enum_value(d, &[("Island", Self::Island), ("Notch", Self::Notch)])
     }
 }
 
@@ -138,6 +152,9 @@ pub struct AppSettings {
     /// not 1, so a C# file rewrites unchanged.
     #[serde(skip_serializing_if = "is_one")]
     pub island_scale: f64,
+    /// «Форма острова». Not a C# field either: written only when not the default.
+    #[serde(skip_serializing_if = "is_island")]
+    pub island_shape: IslandShape,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -163,6 +180,7 @@ impl Default for AppSettings {
             hook_port: DEFAULT_PORT,
             hook_token: String::new(),
             island_scale: 1.0,
+            island_shape: IslandShape::Island,
             extra: Map::new(),
         }
     }
@@ -195,6 +213,10 @@ impl AppSettings {
 
 fn is_one(k: &f64) -> bool {
     *k == 1.0
+}
+
+fn is_island(s: &IslandShape) -> bool {
+    *s == IslandShape::Island
 }
 
 /// Renames keys that match `defaults`' keys ignoring case to their camelCase spelling (the last one wins, as in
@@ -449,5 +471,19 @@ mod tests {
         assert_eq!(store.load().island_scale, 1.4);
         fs::write(&f, "{ \"islandScale\": 0.1 }").unwrap();
         assert_eq!(store.load().island_scale, 0.75);
+    }
+
+    #[test]
+    fn island_shape_defaults_to_the_island_and_is_written_only_when_set() {
+        let d = temp("shape");
+        let f = d.join("settings.json");
+        let store = SettingsStore::new(&f);
+        let mut s = store.load();
+        assert_eq!(s.island_shape, IslandShape::Island);
+        assert!(!fs::read_to_string(&f).unwrap().contains("islandShape"), "the default stays out of the C# file");
+        s.island_shape = IslandShape::Notch;
+        store.save(&mut s).unwrap();
+        assert!(fs::read_to_string(&f).unwrap().contains("\"islandShape\": \"Notch\""));
+        assert_eq!(store.load().island_shape, IslandShape::Notch);
     }
 }

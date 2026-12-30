@@ -251,6 +251,7 @@ impl Island {
             log::info(format!("island window {w}x{h} px at scale {} × {scale} on {}", monitor.scale, monitor.device_name));
             let mut stage = Stage::new(reduced_motion());
             stage.set_scale(scale);
+            stage.set_shape(settings.island_shape);
             let island = Self {
                 hwnd,
                 gfx: Some(gfx),
@@ -290,6 +291,7 @@ impl Island {
 
     pub fn apply_settings(&mut self, s: &AppSettings) {
         self.stage.set_idle_style(s.idle_style);
+        self.dirty |= self.stage.set_shape(s.island_shape);
         self.hide_in_fullscreen = s.hide_in_fullscreen;
         self.tuck_over_windows = s.tuck_over_windows;
         let scale = layout::clamp_scale(s.island_scale);
@@ -342,9 +344,9 @@ impl Island {
                 }
             }
         }
-        // the gap stays TOP_GAP DIP, the compact below it grows with the island
-        let (unit, dip) = (self.px_per_unit(), self.monitor.scale);
-        let probe_h = (TOP_GAP + (TUCK_PROBE_H - TOP_GAP) * self.scale) * dip;
+        // the gap stays TOP_GAP DIP (none for the «монобровь»), the compact below it grows with the island
+        let unit = self.px_per_unit();
+        let probe_h = (self.stage.rest_gap() + TUCK_PROBE_H - TOP_GAP) * unit;
         let tucked = self.tuck_over_windows && foreground::is_under_island(self.hwnd, self.monitor.bounds, (tuck_probe_half_width() * unit) as i32, probe_h as i32);
         self.stage.set_tucked(tucked);
     }

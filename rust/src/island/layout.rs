@@ -18,6 +18,8 @@ pub const BUBBLE: IslandSize = size(36.0, 36.0, 18.0);
 /// Collapsed to zero height on the island's own line, so hiding is a smooth shrink.
 pub const HIDDEN: IslandSize = size(120.0, 0.0, 0.0);
 pub const TOP_GAP: f64 = 8.0;
+/// «Монобровь»: how far its top corners flare out along the screen edge.
+pub const NOTCH_FLARE: f64 = 6.0;
 pub const BUBBLE_GAP: f64 = 6.0;
 pub const HOVER_MARGIN: f64 = 24.0;
 pub const WINDOW_W: f64 = 760.0;
@@ -47,6 +49,11 @@ pub fn on_screen(s: IslandSize, k: f64) -> IslandSize {
 /// The gap in island units that shows as `TOP_GAP` DIP.
 pub fn gap(k: f64) -> f64 {
     TOP_GAP / k
+}
+
+/// Bottom corner radius of the «монобровь»: tighter than the capsule's, so it reads as a cut-out, not a tab.
+pub fn notch_radius(s: IslandSize) -> f64 {
+    s.r.min(s.h / 3.0)
 }
 
 /// The island window in DIP.

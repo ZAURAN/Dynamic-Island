@@ -11,9 +11,9 @@
 |---------|------------|
 | `cargo build --manifest-path rust/Cargo.toml` | debug-сборка → `rust\target\debug\DynamicIsland.exe` |
 | `cargo build --release --manifest-path rust/Cargo.toml` | release-сборка → `rust\target\release\DynamicIsland.exe` |
-| `cargo test --manifest-path rust/Cargo.toml` | все тесты (334 passed, 1 ignored); единая проверка «готово» вместе с release-сборкой |
+| `cargo test --manifest-path rust/Cargo.toml` | все тесты (338 passed, 1 ignored); единая проверка «готово» вместе с release-сборкой |
 | `cargo test --manifest-path rust/Cargo.toml agents::hub` | тесты одного модуля (путь модуля вместо `agents::hub`) |
-| `rust\target\debug\DynamicIsland.exe --shot <абсолютный-путь>.png <сцена>` | снимок сцены вне экрана (2×, фон #5B6B8C); `<сцена>@1.2` — масштаб, `<сцена>~0,100,250` — серия кадров перехода; сцены — `rust/src/demo.rs` (`ALL`, `SHELL`) и `settings` / `settings-dark` |
+| `rust\target\debug\DynamicIsland.exe --shot <абсолютный-путь>.png <сцена>` | снимок сцены вне экрана (2×, фон #5B6B8C); `<сцена>@1.2` — масштаб, `notch:<сцена>` — форма «Монобровь», `<сцена>~0,100,250` — серия кадров перехода; сцены — `rust/src/demo.rs` (`ALL`, `SHELL`) и `settings` / `settings-dark` |
 | `powershell -ExecutionPolicy Bypass -File tools\shot.ps1 -Scenario media-expanded -OffScreen` | то же через скрипт; без `-OffScreen` — снимок настоящего экрана (`--demo`), `-Out`, `-Count`, `-IntervalMs`, `-Exe` |
 | `powershell -ExecutionPolicy Bypass -File tools\shot.ps1 -Scenario tour -OffScreen -Out shots\tour.png` | весь демо-тур одной картинкой (`shots/` в `.gitignore`) |
 | `rust\target\debug\DynamicIsland.exe --data-dir <tmp>\data --claude-settings <tmp>\claude\settings.json --codex-home <tmp>\codex --port <свободный> --connect-claude` | песочница с настоящим Claude Code; затем `claude -p "<промпт>" --settings <tmp>\claude\settings.json` в отдельной папке — в `<tmp>\data\local\logs\island.log` события `hook Claude SessionStart` / `PromptSubmitted` / `Stopped` |
