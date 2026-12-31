@@ -83,7 +83,11 @@ if (Test-Path -LiteralPath (Join-Path $Destination 'DynamicIsland.dll') -PathTyp
             'Microsoft.Windows.SDK.NET.dll', 'WinRT.Runtime.dll' -or $_.Name -like 'NAudio*.dll'
     } | Remove-Item -Force
 }
-Copy-Item -LiteralPath $built -Destination $exe -Force
+# Windows держит exe ещё какое-то время после остановки острова: до минуты повторяем
+for ($i = 0; ; $i++) {
+    try { Copy-Item -LiteralPath $built -Destination $exe -Force; break }
+    catch [IO.IOException] { if ($i -ge 60) { Fail "файл $exe занят другим процессом. Закройте остров и запустите установку ещё раз." }; Start-Sleep 1 }
+}
 Write-Host "Установлено: $Destination"
 
 # 5. ярлык в «Пуске»
