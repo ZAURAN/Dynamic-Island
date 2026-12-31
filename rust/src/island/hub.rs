@@ -17,7 +17,6 @@ pub struct ActivityHub {
     pinned: HashSet<Kind>,
     collapse: bool,
     intro: bool,
-    privacy: (bool, bool),
 }
 
 impl ActivityHub {
@@ -144,18 +143,6 @@ impl ActivityHub {
 
     pub fn take_intro(&mut self) -> bool {
         std::mem::take(&mut self.intro)
-    }
-
-    /// The orange mic and green camera dots at the right of the shape; the island widens around them. C# `SetPrivacyDots`.
-    pub fn set_privacy(&mut self, mic: bool, cam: bool) {
-        if self.privacy != (mic, cam) {
-            self.privacy = (mic, cam);
-            self.changes += 1;
-        }
-    }
-
-    pub fn privacy(&self) -> (bool, bool) {
-        self.privacy
     }
 
     /// The timer's «done» alert: the whole figure swells 1→1.04 three times and glows orange. C# `Alert`.

@@ -8,7 +8,7 @@
 
 - `main.rs` — разбор `AppArgs`, ранние выходы: `--media-dump`, `--shot`; остальное — `app::run`.
 - `app/` — старт и состояние UI-потока `App`; `args`, `paths` (`AppPaths`), `settings` (`AppSettings`, `SettingsStore`), `log` (`island.log`, ротация 1 МБ × 3), `instance` (мьютекс, второй запуск), `ui_thread` (`Poster`: задания из других потоков → `PostMessageW`).
-- `island/` — чистая логика без окна: `presenter::compute` решает, что показывает остров; `layout` — все размеры; `hub` (`ActivityHub`: присутствие, всплытия, страницы, закрепления); `peek` (очередь всплытий); `motion` (пружины); `shape`, `dots`.
+- `island/` — чистая логика без окна: `presenter::compute` решает, что показывает остров; `layout` — все размеры; `hub` (`ActivityHub`: присутствие, всплытия, страницы, закрепления); `peek` (очередь всплытий); `motion` (пружины); `shape`.
 - `ui/` — окно острова (`window`: прозрачное topmost, сквозные клики, фокус только для чата), `render` (D3D11 + DirectComposition + Direct2D + DirectWrite), `stage` (раскладка и анимации кадра), `widgets`, `droptarget` (OLE drag&drop), `shot` (`--shot`).
 - `features/` — 13 вишек за трейтом `Feature` (`mod.rs`: трейт, `FeatureCtx`, `Registry`, `guard`): media, agents, chat, timer, volume, battery, keyboard, privacy, downloads, network, headphones, brightness, onboarding.
 - `agents/` — `server` (HTTP 127.0.0.1, `POST /di-hook/{claude|codex}/<token>`), `mapper`, `hub`, `hooks`/`codex` (запись хуков байт-в-байт как C#), `connections`.

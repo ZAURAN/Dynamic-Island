@@ -4,10 +4,9 @@
 //! Coordinates are island units (`island::layout`): the window renders a unit as `islandScale` DIP.
 
 use super::render::{scale_about, Draw, Font, Point, Rect, Recorded, Rgba};
-use super::widgets::{BLACK, BUTTON_FILL, GREEN, ORANGE, SECONDARY, WHITE};
+use super::widgets::{BLACK, BUTTON_FILL, ORANGE, SECONDARY, WHITE};
 use crate::app::settings::{IdleStyle, IslandShape};
 use crate::features::{guard, Area, FeatureCtx, Registry};
-use crate::island::dots;
 use crate::island::layout::{self, compact, IslandSize, BUBBLE_GAP, HOVER_MARGIN, IDLE_PILL, NOTCH_FLARE, TOP_GAP, WINDOW_W};
 use crate::island::motion::{Feel, HoverDwell, Spring};
 use crate::island::peek::PeekRequest;
@@ -119,9 +118,6 @@ pub struct Stage {
     tucked: bool,
     idle_style: IdleStyle,
     shape: IslandShape,
-    mic: bool,
-    cam: bool,
-    reserve: f64,
     bubble_kind: Option<Kind>,
     bubble_icon: Option<Kind>,
     current: Option<Layer>,
@@ -168,9 +164,6 @@ impl Stage {
             tucked: false,
             idle_style: IdleStyle::Pill,
             shape: IslandShape::Island,
-            mic: false,
-            cam: false,
-            reserve: 0.0,
             bubble_kind: None,
             bubble_icon: None,
             current: None,
@@ -208,12 +201,12 @@ impl Stage {
 
     // ───────────────────────────── state from the window and the hub ─────────────────────────────
 
-    /// Takes the hub's requests (page, collapse, intro, pulse, pin, privacy) and re-runs the layout.
+    /// Takes the hub's requests (page, collapse, intro, pulse, pin) and re-runs the layout.
     /// `window_pin` = the window's own reasons to stay open (keyboard focus, a file drag). True if anything changed.
     pub fn sync(&mut self, reg: &mut Registry, ctx: &FeatureCtx, window_pin: bool, now: Instant) -> bool {
-        let (page, collapse, intro, pulse, pinned, privacy, changes) = {
+        let (page, collapse, intro, pulse, pinned, changes) = {
             let mut hub = ctx.hub();
-            (hub.take_requested_page(), hub.take_collapse(), hub.take_intro(), hub.take_pulse(), hub.pinned(), hub.privacy(), hub.changes())
+            (hub.take_requested_page(), hub.take_collapse(), hub.take_intro(), hub.take_pulse(), hub.pinned(), hub.changes())
         };
         let mut changed = changes != self.hub_changes || page.is_some() || collapse || intro || pulse;
         self.hub_changes = changes;
@@ -227,7 +220,6 @@ impl Stage {
             self.collapse();
         }
         changed |= self.set_pinned(pinned || window_pin);
-        changed |= self.set_privacy(privacy.0, privacy.1);
         if pulse {
             self.alert(now);
         }
@@ -263,12 +255,6 @@ impl Stage {
             self.requested_page = None;
         }
         true
-    }
-
-    fn set_privacy(&mut self, mic: bool, cam: bool) -> bool {
-        let changed = (self.mic, self.cam) != (mic, cam);
-        (self.mic, self.cam) = (mic, cam);
-        changed
     }
 
     pub fn set_hidden_by_fullscreen(&mut self, hidden: bool) -> bool {
@@ -427,7 +413,7 @@ impl Stage {
         let kind = l.visual.content?;
         let r = self.layer_rect(l);
         if !r.contains(x, y) {
-            return None; // the bubble, the dots strip, the transparent rest of the window
+            return None; // the bubble, the transparent rest of the window
         }
         let local = |r: Rect| Point { x: x - r.x, y: y - r.y };
         match l.visual.mode {
@@ -488,8 +474,6 @@ impl Stage {
             tucked: self.tucked,
         };
         let v = compute(&input);
-        self.reserve = dots::reserve(self.mic, self.cam, v.mode);
-        let v = dots::widen(v, self.reserve);
         let changed = self.visual != Some(v);
         self.apply(v, pages, hub.peek, keep_tune);
         changed
@@ -672,13 +656,13 @@ impl Stage {
 
     /// The content box of a layer in window DIP: compact follows the shape's width, peek and page keep their target size.
     fn layer_rect(&self, l: &Layer) -> Rect {
-        let w = if l.visual.mode == IslandMode::Compact { (self.w.value - 2.0 * self.reserve).max(0.0) } else { l.visual.size.w - 2.0 * self.reserve };
+        let w = if l.visual.mode == IslandMode::Compact { self.w.value.max(0.0) } else { l.visual.size.w };
         Rect::new(CENTER_X - w / 2.0, self.gap.value, w, l.visual.size.h)
     }
 
     /// Paints the island in window DIP (the window is cleared to transparent by the caller).
     pub fn paint(&mut self, d: &mut Draw, reg: &mut Registry, now: Instant) {
-        let (w, h, gap) = (self.w.value.max(0.0), self.h.value, self.gap.value);
+        let (h, gap) = (self.h.value, self.gap.value);
         // the «монобровь» swells from the edge it hangs on
         let alert = scale_about(self.alert.value, CENTER_X, if self.is_notch() { 0.0 } else { gap + h.max(0.0) / 2.0 });
         d.set_base(alert);
@@ -717,7 +701,6 @@ impl Stage {
             });
         }
         self.paint_bubble(d, alert, reg);
-        self.paint_dots(d, w, h, gap);
         d.set_base(windows_numerics::Matrix3x2::identity());
         d.set_origin(0.0, 0.0);
         d.alpha = 1.0;
@@ -822,19 +805,6 @@ impl Stage {
             }
         }
         d.alpha = 1.0;
-    }
-
-    fn paint_dots(&self, d: &mut Draw, w: f64, h: f64, gap: f64) {
-        if !(self.mic || self.cam) || h <= 12.0 {
-            return;
-        }
-        let b = dots::dots(IslandSize { w, h, r: 0.0 }, CENTER_X, self.mic, self.cam, self.reserve);
-        d.set_origin(0.0, 0.0);
-        let colors = [(self.mic, ORANGE), (self.cam, GREEN)];
-        for (i, (_, c)) in colors.iter().filter(|c| c.0).enumerate() {
-            let x = b.left + i as f64 * dots::STEP + 2.0;
-            d.round(Rect::new(x, gap + b.top, dots::DOT, dots::DOT), dots::DOT / 2.0, *c);
-        }
     }
 }
 
@@ -1047,11 +1017,11 @@ mod tests {
         let now = Instant::now();
         s.expand_to(Kind::Agents, now);
         s.sync(&mut reg, &ctx, false, now); // first layout snaps, content is there at once
-        let before = s.current.as_ref().map(|c| c.visual.size.w).unwrap();
-        s.set_privacy(true, false);
+        let before = s.current.as_ref().map(|c| c.visual.size.h).unwrap();
+        reg.get(Kind::Agents).unwrap().demo(&ctx, "agents");
         s.recompute(&mut reg, &ctx, false, now);
         assert!(s.pending.is_none(), "same key: no swap");
-        assert_eq!(s.current.as_ref().unwrap().visual.size.w, before + 2.0 * (dots::STEP + dots::PAD), "the island widened around the dot");
+        assert!(s.current.as_ref().unwrap().visual.size.h > before, "the island grew with the list");
     }
 
     #[test]

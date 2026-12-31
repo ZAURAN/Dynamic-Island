@@ -1,5 +1,4 @@
-//! Микрофон и камера: the orange (mic) / green (camera) dots while one is in use, and a 3 s peek with the app name
-//! when one switches on (C# `PrivacyFeature`, `PrivacyService`). Polls HKCU ConsentStore every 2 s only while started.
+//! Микрофон и камера: a 3 s peek with the app name when one switches on (C# `PrivacyFeature`, `PrivacyService`). Polls HKCU ConsentStore every 2 s only while started.
 //! In use = `LastUsedTimeStart` > 0 and `LastUsedTimeStop` == 0. Read-only.
 
 use super::battery::{draw_hud, show_hud, Hud};
@@ -96,7 +95,6 @@ impl PrivacyFeature {
         let (mic, cam, app) = now.clone();
         let switched_on = self.last.as_ref().is_some_and(|&(was_mic, was_cam, _)| (mic && !was_mic) || (cam && !was_cam));
         self.last = Some(now);
-        self.ctx.hub().set_privacy(mic, cam);
         if switched_on {
             show_hud(&self.ctx, Kind::Privacy, PEEK_KEY, Duration::from_secs(3), false, 55, describe(mic, cam, app));
         }
@@ -138,20 +136,17 @@ impl Feature for PrivacyFeature {
 
     fn start(&mut self, _ctx: &FeatureCtx) {
         (self.running, self.last) = (true, None);
-        self.poll(); // baseline: dots, no peek
+        self.poll(); // baseline, no peek
         self.next_poll = Instant::now() + POLL;
     }
 
     fn stop(&mut self, ctx: &FeatureCtx) {
         (self.running, self.last) = (false, None);
-        let mut hub = ctx.hub();
-        hub.set_privacy(false, false);
-        hub.dismiss_peek(PEEK_KEY);
+        ctx.hub().dismiss_peek(PEEK_KEY);
     }
 
     fn demo(&mut self, ctx: &FeatureCtx, scenario: &str) {
         if scenario == "privacy" {
-            ctx.hub().set_privacy(true, true);
             show_hud(ctx, Kind::Privacy, PEEK_KEY, Duration::ZERO, true, 55, describe(true, false, Some("Zoom".into())));
         }
     }

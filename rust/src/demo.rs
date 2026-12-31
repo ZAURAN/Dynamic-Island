@@ -107,7 +107,7 @@ pub fn still(reg: &mut Registry, ctx: &FeatureCtx, scene: &str) {
 }
 
 /// Back to a blank island between tour steps: features stop and start afresh (no demo state, peek, timer or pin
-/// leaks into the next step), presence, peeks and privacy dots go, the panel closes. C# `ResetForTour`.
+/// leaks into the next step), presence and peeks go, the panel closes. C# `ResetForTour`.
 pub fn reset(reg: &mut Registry, ctx: &FeatureCtx) {
     reg.stop_all(ctx);
     let kinds = reg.kinds();
@@ -121,7 +121,6 @@ pub fn reset(reg: &mut Registry, ctx: &FeatureCtx) {
         hub.set_presence(kind, 0);
         hub.set_pinned(kind, false);
     }
-    hub.set_privacy(false, false);
     hub.collapse();
 }
 
@@ -247,7 +246,7 @@ mod tests {
             stage.sync(&mut reg, &c, false, now);
             {
                 let hub = c.hub();
-                assert!(hub.primary().is_none() && hub.current_peek().is_none() && !hub.pinned() && hub.privacy() == (false, false), "{step}: a blank island");
+                assert!(hub.primary().is_none() && hub.current_peek().is_none() && !hub.pinned(), "{step}: a blank island");
             }
             still(&mut reg, &c, step);
             stage.sync(&mut reg, &c, false, now);
