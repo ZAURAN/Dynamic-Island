@@ -1,12 +1,15 @@
-//! Таймер: quick 1/5/10/25/45 min, ±1 min, pause, reset; a ring and the time left in the compact view; on the end a
+//! Таймер: quick 1/5/10/25/45 min or «Своё время» (typed, −/+ or the wheel; remembered), then pause, ±1 min, reset; a ring and the time left in the compact view; on the end a
 //! sticky peek that pulses the island, glows and rings every 3 s until a click (at most 30 s). C# `TimerFeature`.
 
-use super::{priority, Area, Feature, FeatureCtx, Kind, PeekPayload, PeekRequest, Pointer, PointerKind};
+use super::{priority, Area, Feature, FeatureCtx, Key, Kind, PeekPayload, PeekRequest, Pointer, PointerKind};
+use crate::app::settings::MAX_TIMER_MINUTES;
 use crate::ui::render::{scale_about, Draw, Font, Rect, Rgba};
-use crate::ui::widgets::{self, BUTTON_FILL, BUTTON_FILL_ON, ORANGE, SECONDARY, WHITE};
+use crate::ui::widgets::{self, BLACK, BUTTON_FILL, BUTTON_FILL_ON, ORANGE, SECONDARY, TERTIARY, WHITE};
 use std::time::{Duration, Instant};
 use windows::core::w;
 use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT};
+use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_BACK, VK_ESCAPE, VK_RETURN};
 
 /// Countdown driven by the caller's clock (`now` on every call). C# `TimerModel`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -120,32 +123,53 @@ const MINUTE: Duration = Duration::from_secs(60);
 const PEEK_KEY: &str = "timer-finished";
 const RING_EVERY: Duration = Duration::from_secs(3);
 const GIVE_UP_AFTER: Duration = Duration::from_secs(30);
-const PAGE_H: f64 = 112.0;
+const PAGE_H: f64 = 120.0;
 const PRESETS: [u64; 5] = [1, 5, 10, 25, 45];
 const ICON_PLAY: &str = "\u{E768}";
 const ICON_PAUSE: &str = "\u{E769}";
-const ICON_RESET: &str = "\u{E71A}";
+const ICON_LESS: &str = "\u{E738}";
+const ICON_MORE: &str = "\u{E710}";
 const ICON_BELL: &str = "\u{EA8F}";
+
+/// The column right of the ring.
+const COL_X: f64 = 124.0;
+const COL_W: f64 = 396.0;
+const ROW_H: f64 = 32.0;
+const GAP: f64 = 8.0;
+const TOP: f64 = (PAGE_H - 95.0) / 2.0;
+const CONTROLS_Y: f64 = TOP + 63.0;
+const ORANGE_ON: Rgba = (1.0, 0.7, 0.2, 1.0);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Button {
     Preset(u64),
-    Minus,
+    Less,
+    Field,
+    More,
+    Start,
     PlayPause,
-    Reset,
+    Minus,
     Plus,
+    Reset,
+    Again,
+    Done,
 }
 
-/// The page's buttons in page coordinates: presets row, then −1 · play · reset · +1 (C# grid: 112 ring column).
-fn buttons() -> Vec<(Button, Rect)> {
-    let (x0, top) = (112.0, (PAGE_H - 97.0) / 2.0);
-    let (presets_y, controls_y) = (top + 15.0 + 8.0, top + 15.0 + 8.0 + 32.0 + 10.0);
-    let mut out: Vec<(Button, Rect)> = PRESETS.iter().enumerate().map(|(i, &m)| (Button::Preset(m), Rect::new(x0 + i as f64 * 78.0, presets_y, 70.0, 32.0))).collect();
-    out.push((Button::Minus, Rect::new(x0, controls_y, 70.0, 32.0)));
-    out.push((Button::PlayPause, Rect::new(x0 + 78.0, controls_y, 32.0, 32.0)));
-    out.push((Button::Reset, Rect::new(x0 + 118.0, controls_y, 32.0, 32.0)));
-    out.push((Button::Plus, Rect::new(x0 + 158.0, controls_y, 70.0, 32.0)));
-    out
+/// `widths` laid out from the column's left edge, `GAP` apart.
+fn row(y: f64, items: &[(Button, f64)]) -> Vec<(Button, Rect)> {
+    let mut x = COL_X;
+    let place = |&(b, w): &(Button, f64)| {
+        let r = Rect::new(x, y, w, ROW_H);
+        x += w + GAP;
+        (b, r)
+    };
+    items.iter().map(place).collect()
+}
+
+/// «14:35»: the wall clock `left` from `(hour, minute, second)`.
+fn ends_at((h, m, s): (u16, u16, u16), left: Duration) -> String {
+    let t = (h as u64 * 3600 + m as u64 * 60 + s as u64 + left.as_millis().div_ceil(1000) as u64) / 60;
+    format!("{}:{:02}", t / 60 % 24, t % 60)
 }
 
 pub struct TimerFeature {
@@ -156,20 +180,76 @@ pub struct TimerFeature {
     finished_at: Option<Instant>,
     last_ring: Option<Instant>,
     hover: Option<Button>,
+    /// «Своё время» in minutes.
+    picked: u32,
+    /// The digits typed into the field while it holds the keyboard; empty = `picked` still stands.
+    edit: Option<String>,
+    blink_from: Instant,
+    /// Wheel travel short of a notch.
+    wheel: f64,
     /// What the last frame showed; a new second = a new frame.
     shown: String,
 }
 
 impl TimerFeature {
     pub fn new(ctx: &FeatureCtx) -> Self {
-        Self { ctx: ctx.clone(), model: TimerModel::default(), skew: Duration::ZERO, finished_at: None, last_ring: None, hover: None, shown: String::new() }
+        Self { ctx: ctx.clone(), model: TimerModel::default(), skew: Duration::ZERO, finished_at: None, last_ring: None, hover: None, picked: ctx.settings().timer_minutes, edit: None, blink_from: Instant::now(), wheel: 0.0, shown: String::new() }
     }
 
     fn now(&self) -> Instant {
         Instant::now() + self.skew
     }
 
+    /// The page's buttons in page coordinates; each state shows only what works in it.
+    fn buttons(&self) -> Vec<(Button, Rect)> {
+        use Button::*;
+        let now = self.now();
+        if self.model.is_finished(now) {
+            return row(CONTROLS_Y, &[(Again, 194.0), (Done, 194.0)]);
+        }
+        if self.has_timer(now) {
+            return row(CONTROLS_Y, &[(PlayPause, 140.0), (Minus, 76.0), (Plus, 76.0), (Reset, 80.0)]);
+        }
+        let mut out = row(TOP, &PRESETS.map(|m| (Preset(m), (COL_W - 4.0 * GAP) / 5.0)));
+        out.extend(row(CONTROLS_Y, &[(Less, ROW_H), (Field, 96.0), (More, ROW_H), (Start, 212.0)]));
+        out
+    }
+
+    fn button_at(&self, p: super::Point) -> Option<Button> {
+        self.buttons().into_iter().find(|(_, r)| r.contains_pt(p)).map(|(b, _)| b)
+    }
+
+    /// «Своё время» as shown: what is typed, else what was picked.
+    fn minutes(&self) -> u32 {
+        self.edit.as_deref().and_then(|t| t.parse::<u32>().ok()).map_or(self.picked, |m| m.clamp(1, MAX_TIMER_MINUTES))
+    }
+
+    /// Takes the typed digits and gives the keyboard back.
+    fn end_edit(&mut self) {
+        self.picked = self.minutes();
+        self.edit = None;
+    }
+
+    fn step(&mut self, by: i32) {
+        self.end_edit();
+        self.picked = self.picked.saturating_add_signed(by).clamp(1, MAX_TIMER_MINUTES);
+    }
+
+    fn start_custom(&mut self) {
+        self.end_edit();
+        let m = self.picked;
+        if self.ctx.settings().timer_minutes != m {
+            self.ctx.update_settings(|s| s.timer_minutes = m);
+        }
+        self.start_timer(MINUTE * m);
+    }
+
+    fn caret_on(&self) -> bool {
+        self.edit.is_some() && self.blink_from.elapsed().as_millis() / 530 % 2 == 0
+    }
+
     fn start_timer(&mut self, d: Duration) {
+        self.edit = None;
         self.finished_at = None;
         self.ctx.hub().dismiss_peek(PEEK_KEY);
         self.model.start(d, self.now());
@@ -257,14 +337,20 @@ impl TimerFeature {
     }
 
     fn click(&mut self, b: Button) {
-        let now = self.now();
         match b {
             Button::Preset(m) => self.start_timer(Duration::from_secs(m * 60)),
-            Button::Minus if self.has_timer(now) => self.add(-60),
-            Button::Plus if self.has_timer(now) => self.add(60),
-            Button::PlayPause if self.model.is_running(now) || self.paused(now) => self.toggle_pause(),
-            Button::Reset if self.has_timer(now) => self.reset(),
-            _ => {}
+            Button::Less => self.step(-1),
+            Button::More => self.step(1),
+            Button::Field => {
+                self.edit.get_or_insert_default();
+                self.blink_from = Instant::now();
+            }
+            Button::Start => self.start_custom(),
+            Button::PlayPause => self.toggle_pause(),
+            Button::Minus => self.add(-60),
+            Button::Plus => self.add(60),
+            Button::Reset | Button::Done => self.reset(),
+            Button::Again => self.start_timer(self.model.duration()),
         }
     }
 }
@@ -311,11 +397,40 @@ fn text_scaled(d: &mut Draw, s: &str, font: Font, k: f64, r: Rect, c: Rgba) {
     d.set_base(base);
 }
 
-/// A 32-DIP pill with a centered label (C# `ExtrasUi.Chip`).
-fn chip(d: &Draw, r: Rect, label: &str, hover: bool) {
-    d.round(r, r.h / 2.0, if hover { BUTTON_FILL_ON } else { BUTTON_FILL });
-    let w = d.text_width(label, Font::Compact);
-    d.text(label, Font::Compact, Rect::new(r.x + (r.w - w) / 2.0, r.y, w + 1.0, r.h), WHITE);
+/// A 32-DIP pill with a centered label, an icon before it if any; `primary` = orange with black text.
+fn chip(d: &Draw, r: Rect, icon: Option<&str>, label: &str, hover: bool, primary: bool) {
+    let (fill, fg) = match (primary, hover) {
+        (true, false) => (ORANGE, BLACK),
+        (true, true) => (ORANGE_ON, BLACK),
+        (false, false) => (BUTTON_FILL, WHITE),
+        (false, true) => (BUTTON_FILL_ON, WHITE),
+    };
+    d.round(r, r.h / 2.0, fill);
+    let (w, lead) = (d.text_width(label, Font::Compact), if icon.is_none() { 0.0 } else if label.is_empty() { 14.0 } else { 20.0 });
+    let x = r.x + (r.w - w - lead) / 2.0;
+    if let Some(glyph) = icon {
+        d.icon(glyph, 13.0, Rect::new(x, r.y, 14.0, r.h), fg);
+    }
+    d.text(label, Font::Compact, Rect::new(x + lead, r.y, w + 1.0, r.h), fg);
+}
+
+impl TimerFeature {
+    /// «15 мин» in an outlined field; while typing, the caret after the digits (the old value stays dim until the first one).
+    fn draw_field(&self, d: &Draw, r: Rect, hover: bool) {
+        let editing = self.edit.is_some();
+        let edge = if editing { ORANGE } else if hover { SECONDARY } else { TERTIARY };
+        d.stroke_round(Rect::new(r.x + 0.75, r.y + 0.75, r.w - 1.5, r.h - 1.5), r.h / 2.0 - 0.75, 1.5, edge);
+        let typed = self.edit.as_deref().unwrap_or_default();
+        let digits = if typed.is_empty() { self.picked.to_string() } else { typed.to_string() };
+        let (dw, uw) = (d.text_width(&digits, Font::Compact), d.text_width("мин", Font::Compact));
+        let x = r.x + (r.w - dw - 5.0 - uw) / 2.0;
+        d.text(&digits, Font::Compact, Rect::new(x, r.y, dw + 1.0, r.h), if editing && typed.is_empty() { TERTIARY } else { WHITE });
+        d.text("мин", Font::Compact, Rect::new(x + dw + 5.0, r.y, uw + 1.0, r.h), if editing { SECONDARY } else { WHITE });
+        if self.caret_on() {
+            let cx = if typed.is_empty() { x - 2.0 } else { x + dw + 1.0 };
+            d.round(Rect::new(cx, r.cy() - 8.0, 1.5, 16.0), 0.75, WHITE);
+        }
+    }
 }
 
 impl Feature for TimerFeature {
@@ -362,47 +477,46 @@ impl Feature for TimerFeature {
 
     fn draw_page(&mut self, d: &mut Draw, r: Rect) {
         let now = self.now();
+        let (has, finished, running) = (self.has_timer(now), self.model.is_finished(now), self.model.is_running(now));
         let top = r.y + (r.h - 104.0) / 2.0;
         ring(d, (r.x + 52.0, top + 52.0), 104.0, 6.0, self.progress(now));
-        text_scaled(d, &format(self.model.remaining(now)), Font::Compact, 24.0 / 13.0, Rect::new(r.x, top, 104.0, 104.0), WHITE);
-        let status = if self.model.is_finished(now) {
-            "Время вышло"
-        } else if self.model.is_running(now) {
-            "Идёт"
-        } else if self.paused(now) {
-            "Пауза"
+        let time = format(if has { self.model.remaining(now) } else { MINUTE * self.minutes() });
+        let k = (24.0 / 13.0_f64).min(82.0 / d.text_width(&time, Font::Compact)); // hours still fit the ring
+        text_scaled(d, &time, Font::Compact, k, Rect::new(r.x, top, 104.0, 104.0), WHITE);
+        let x = r.x + COL_X;
+        if has {
+            let length = format!("Таймер на {}", describe(self.model.duration()));
+            let (title, sub) = if finished {
+                ("Время вышло".to_string(), length)
+            } else if running {
+                let t = unsafe { GetLocalTime() };
+                (length, format!("Закончится в {}", ends_at((t.wHour, t.wMinute, t.wSecond), self.model.remaining(now))))
+            } else {
+                ("Пауза".to_string(), length)
+            };
+            d.text(&title, Font::Title, Rect::new(x, r.y + TOP, COL_W, 24.0), WHITE);
+            d.text(&sub, Font::PeekSub, Rect::new(x, r.y + TOP + 26.0, COL_W, 20.0), SECONDARY);
         } else {
-            "Выберите время"
-        };
-        d.text(status, Font::Caption, Rect::new(r.x + 114.0, r.y + (PAGE_H - 97.0) / 2.0, r.w - 114.0, 15.0), SECONDARY);
-        let (has, can_toggle) = (self.has_timer(now), self.model.is_running(now) || self.paused(now));
-        let alpha = d.alpha;
-        for (b, br) in buttons() {
+            d.text("Своё время", Font::Caption, Rect::new(x, r.y + TOP + 42.0, COL_W, 15.0), SECONDARY);
+        }
+        for (b, br) in self.buttons() {
             let br = Rect { x: r.x + br.x, y: r.y + br.y, ..br };
             let hover = self.hover == Some(b);
-            let enabled = match b {
-                Button::Preset(_) => true,
-                Button::PlayPause => can_toggle,
-                _ => has,
-            };
-            d.alpha = if enabled { alpha } else { alpha * 0.35 };
-            let hover = hover && enabled;
             match b {
-                Button::Preset(m) => chip(d, br, &format!("{m} мин"), hover),
-                Button::Minus => chip(d, br, "−1 мин", hover),
-                Button::Plus => chip(d, br, "+1 мин", hover),
-                Button::PlayPause | Button::Reset => {
-                    d.round(br, 16.0, if hover { BUTTON_FILL_ON } else { BUTTON_FILL });
-                    let glyph = match b {
-                        Button::Reset => ICON_RESET,
-                        _ if self.model.is_running(now) => ICON_PAUSE,
-                        _ => ICON_PLAY,
-                    };
-                    d.icon(glyph, 14.0, br, WHITE);
-                }
+                Button::Preset(m) => chip(d, br, None, &format!("{m} мин"), hover, false),
+                Button::Less => chip(d, br, Some(ICON_LESS), "", hover, false),
+                Button::More => chip(d, br, Some(ICON_MORE), "", hover, false),
+                Button::Field => self.draw_field(d, br, hover),
+                Button::Start => chip(d, br, Some(ICON_PLAY), "Старт", hover, true),
+                Button::PlayPause if running => chip(d, br, Some(ICON_PAUSE), "Пауза", hover, true),
+                Button::PlayPause => chip(d, br, Some(ICON_PLAY), "Продолжить", hover, true),
+                Button::Minus => chip(d, br, None, "−1 мин", hover, false),
+                Button::Plus => chip(d, br, None, "+1 мин", hover, false),
+                Button::Reset => chip(d, br, None, "Сброс", hover, false),
+                Button::Again => chip(d, br, None, "Повторить", hover, true),
+                Button::Done => chip(d, br, None, "Готово", hover, false),
             }
         }
-        d.alpha = alpha;
     }
 
     fn draw_bubble(&mut self, d: &mut Draw, r: Rect) {
@@ -416,28 +530,64 @@ impl Feature for TimerFeature {
                 true
             }
             (Area::Page, PointerKind::Move) => {
-                self.hover = buttons().into_iter().find(|(_, r)| r.contains_pt(ev.pos)).map(|(b, _)| b);
+                self.hover = self.button_at(ev.pos);
                 false
             }
             (Area::Page, PointerKind::Leave) => {
                 self.hover = None;
                 false
             }
-            (Area::Page, PointerKind::Up) => match buttons().into_iter().find(|(_, r)| r.contains_pt(ev.pos)) {
-                Some((b, _)) => {
+            (Area::Page, PointerKind::Up) => match self.button_at(ev.pos) {
+                Some(b) => {
                     self.click(b);
                     true
                 }
-                None => false,
+                None => {
+                    self.end_edit();
+                    false
+                }
             },
+            // over the ring or the field: a notch = a minute
+            (Area::Page, PointerKind::Wheel(delta)) if !self.has_timer(self.now()) && (ev.pos.x < COL_X || self.button_at(ev.pos) == Some(Button::Field)) => {
+                self.wheel += delta;
+                let notches = (self.wheel / 120.0).trunc();
+                self.wheel -= notches * 120.0;
+                self.step(notches as i32);
+                true
+            }
             _ => false,
         }
     }
 
+    fn on_key(&mut self, ev: &Key) -> bool {
+        let Some(typed) = self.edit.as_mut() else { return false };
+        self.blink_from = Instant::now();
+        match *ev {
+            Key::Char(c) if c.is_ascii_digit() && typed.len() < 3 => typed.push(c),
+            Key::Char(_) => {}
+            Key::Down { vk, .. } if vk == VK_BACK.0 => _ = typed.pop(),
+            Key::Down { vk, .. } if vk == VK_RETURN.0 => self.start_custom(),
+            Key::Down { vk, .. } if vk == VK_ESCAPE.0 => self.edit = None, // the old value; the island stays open
+            _ => return false,
+        }
+        true
+    }
+
+    fn wants_focus(&self) -> bool {
+        self.edit.is_some()
+    }
+
+    fn on_blur(&mut self) {
+        self.end_edit();
+    }
+
     fn tick(&mut self, _now: Instant) -> bool {
         self.refresh();
+        if self.edit.is_some() && self.ctx.visible_area(Kind::Timer) != Some(Area::Page) {
+            self.end_edit(); // another tab or the island collapsed: give the keyboard back
+        }
         let now = self.now();
-        let text = format(self.model.remaining(now));
+        let text = format!("{}{}", format(self.model.remaining(now)), self.caret_on());
         let changed = text != self.shown;
         self.shown = text;
         // the badge glow is a loop: frames while the end peek is on screen
@@ -449,6 +599,7 @@ impl Feature for TimerFeature {
     }
 
     fn stop(&mut self, _ctx: &FeatureCtx) {
+        self.end_edit();
         self.reset();
     }
 
@@ -457,6 +608,24 @@ impl Feature for TimerFeature {
             return;
         }
         self.skew = Duration::ZERO; // a second pass (tour) starts from the real clock
+        if matches!(scenario, "timer-idle" | "timer-edit" | "timer-long" | "timer-paused" | "timer-over") {
+            match scenario {
+                "timer-edit" => self.edit = Some("90".into()),
+                "timer-long" => self.picked = MAX_TIMER_MINUTES,
+                "timer-paused" => {
+                    self.start_timer(25 * MINUTE);
+                    self.toggle_pause();
+                }
+                "timer-over" => {
+                    self.start_timer(5 * MINUTE);
+                    self.skew = 5 * MINUTE;
+                }
+                _ => {}
+            }
+            let mut hub = ctx.hub();
+            hub.request_page(Kind::Timer);
+            hub.set_pinned(Kind::Timer, true);
+        }
         match scenario {
             "timer" | "timer-expanded" => {
                 self.start_timer(25 * MINUTE);
@@ -606,5 +775,94 @@ mod tests {
         c.m.start(10 * MIN, c.t);
         assert_eq!(c.left(), 10 * MIN);
         assert!(c.running());
+    }
+
+    // ───────── the page ─────────
+
+    use crate::app::{args::AppArgs, paths::AppPaths, settings::SettingsStore, ui_thread::Poster};
+
+    fn feature(name: &str) -> (TimerFeature, FeatureCtx) {
+        let data = std::env::temp_dir().join(format!("di-timer-{name}-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&data);
+        let paths = AppPaths::new(Some(&data), Some(&data.join("claude.json")), Some(&data.join("codex")));
+        let store = SettingsStore::new(data.join("settings.json"));
+        let (poster, _rx) = Poster::channel();
+        let ctx = FeatureCtx::new(paths, AppArgs::default(), store.load(), store, poster);
+        (TimerFeature::new(&ctx), ctx)
+    }
+
+    fn press(t: &mut TimerFeature, b: Button) {
+        let r = t.buttons().into_iter().find(|x| x.0 == b).unwrap_or_else(|| panic!("{b:?} is not on the page")).1;
+        let pos = super::super::Point { x: r.x + r.w / 2.0, y: r.cy() };
+        assert!(t.on_pointer(&Pointer { kind: PointerKind::Up, pos }, Area::Page));
+    }
+
+    fn key(vk: u16) -> Key {
+        Key::Down { vk, ctrl: false, shift: false, alt: false }
+    }
+
+    #[test]
+    fn a_typed_time_starts_on_enter_and_is_remembered() {
+        let (mut t, ctx) = feature("typed");
+        press(&mut t, Button::Field);
+        assert!(t.wants_focus());
+        "9x07".chars().for_each(|c| _ = t.on_key(&Key::Char(c)));
+        assert!(t.on_key(&key(VK_BACK.0)));
+        assert_eq!(t.minutes(), 90);
+        assert!(t.on_key(&key(VK_RETURN.0)));
+        assert!(!t.wants_focus(), "the keyboard goes back");
+        assert_eq!(t.model.duration(), 90 * MIN);
+        assert_eq!(TimerFeature::new(&ctx).picked, 90);
+    }
+
+    #[test]
+    fn typing_is_cancelled_by_esc_kept_on_blur_and_clamped() {
+        let (mut t, _ctx) = feature("edit");
+        press(&mut t, Button::Field);
+        t.on_key(&Key::Char('7'));
+        assert!(t.on_key(&key(VK_ESCAPE.0)), "handled: the island stays open");
+        assert_eq!((t.minutes(), t.wants_focus()), (15, false));
+        for (typed, minutes) in [("40", 40), ("", 40), ("999", MAX_TIMER_MINUTES), ("0", 1)] {
+            press(&mut t, Button::Field);
+            typed.chars().for_each(|c| _ = t.on_key(&Key::Char(c)));
+            t.on_blur();
+            assert_eq!((t.picked, t.wants_focus()), (minutes, false), "{typed}");
+        }
+        press(&mut t, Button::Less);
+        assert_eq!(t.picked, 1, "never below a minute");
+        press(&mut t, Button::More);
+        assert_eq!(t.picked, 2);
+    }
+
+    #[test]
+    fn every_state_offers_only_working_buttons_inside_the_page_without_overlaps() {
+        let (mut t, _ctx) = feature("states");
+        let check = |t: &TimerFeature, want: &[Button]| {
+            let all = t.buttons();
+            assert!(want.iter().all(|w| all.iter().any(|b| b.0 == *w)), "{want:?} in {all:?}");
+            for (i, (b, r)) in all.iter().enumerate() {
+                assert!(r.x >= 104.0 && r.right() <= COL_X + COL_W + 0.01 && r.y >= 0.0 && r.bottom() <= PAGE_H, "{b:?} {r:?}");
+                assert!(all[i + 1..].iter().all(|(_, o)| o.x >= r.right() || o.right() <= r.x || o.y >= r.bottom()), "{b:?} overlaps");
+            }
+            all.len()
+        };
+        assert_eq!(check(&t, &[Button::Preset(45), Button::Start]), 9);
+        press(&mut t, Button::Preset(5));
+        assert_eq!(check(&t, &[Button::PlayPause, Button::Minus, Button::Plus, Button::Reset]), 4);
+        press(&mut t, Button::PlayPause);
+        assert!(t.paused(t.now()));
+        press(&mut t, Button::PlayPause);
+        t.skew = 6 * MIN;
+        assert_eq!(check(&t, &[Button::Again, Button::Done]), 2);
+        press(&mut t, Button::Again);
+        assert!(t.model.is_running(t.now()) && t.model.duration() == 5 * MIN);
+        press(&mut t, Button::Reset);
+        assert_eq!(check(&t, &[Button::Start]), 9);
+    }
+
+    #[test]
+    fn the_end_time_rolls_over_midnight() {
+        assert_eq!(ends_at((14, 10, 0), 25 * MIN), "14:35");
+        assert_eq!(ends_at((23, 50, 30), 15 * MIN), "0:05");
     }
 }

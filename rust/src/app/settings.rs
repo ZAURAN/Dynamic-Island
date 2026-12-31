@@ -179,6 +179,9 @@ pub struct AppSettings {
     /// «Форма острова». Not a C# field either: written only when not the default.
     #[serde(skip_serializing_if = "is_island")]
     pub island_shape: IslandShape,
+    /// The timer's «Своё время», 1..600 minutes. Not a C# field either: written only when not the default.
+    #[serde(skip_serializing_if = "is_default_timer")]
+    pub timer_minutes: u32,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -205,6 +208,7 @@ impl Default for AppSettings {
             hook_token: String::new(),
             island_scale: 1.0,
             island_shape: IslandShape::Island,
+            timer_minutes: DEFAULT_TIMER_MINUTES,
             extra: Map::new(),
         }
     }
@@ -218,6 +222,7 @@ impl AppSettings {
     pub fn normalize(&mut self) {
         self.island_scale = crate::island::layout::clamp_scale(self.island_scale);
         self.approval_timeout_sec = self.approval_timeout_sec.clamp(15, 300);
+        self.timer_minutes = self.timer_minutes.clamp(1, MAX_TIMER_MINUTES);
         if !(1024..=65535).contains(&self.hook_port) {
             self.hook_port = DEFAULT_PORT;
         }
@@ -237,6 +242,13 @@ impl AppSettings {
 
 fn is_true(on: &bool) -> bool {
     *on
+}
+
+const DEFAULT_TIMER_MINUTES: u32 = 15;
+pub const MAX_TIMER_MINUTES: u32 = 600;
+
+fn is_default_timer(m: &u32) -> bool {
+    *m == DEFAULT_TIMER_MINUTES
 }
 
 fn is_one(k: &f64) -> bool {
@@ -497,6 +509,19 @@ mod tests {
         assert!(fs::read_to_string(&f).unwrap().contains("\"network\": false"));
         let back = store.load().features;
         assert!(!back.network && back.headphones && back.brightness);
+    }
+
+    #[test]
+    fn timer_minutes_are_clamped_and_written_only_when_set() {
+        let f = temp("timer").join("settings.json");
+        let store = SettingsStore::new(&f);
+        let mut s = store.load();
+        assert!(!fs::read_to_string(&f).unwrap().contains("timerMinutes"), "the default stays out of the C# file");
+        s.timer_minutes = 90;
+        store.save(&mut s).unwrap();
+        assert_eq!(store.load().timer_minutes, 90);
+        fs::write(&f, "{ \"timerMinutes\": 0 }").unwrap();
+        assert_eq!(store.load().timer_minutes, 1);
     }
 
     #[test]
